@@ -4,7 +4,7 @@ import { q, one } from './db.js';
 import { enqueue, registerJob } from './jobs.js';
 
 const TITLE = 'Yorum soru-cevap hafızası (otomatik)';
-const PRICE = /\d[\d.,]*\s*(tl|₺|lira)\b|fiyat|fıyat|ücret|ucret|kaç para|kac para|ne kadar|kaça|kaca|metrekare(si)?\s*(kaç|ne)|indirim|kampanya/i;
+export const PRICE = /\d[\d.,]*\s*(tl|₺|lira)\b|fiyat|fıyat|ücret|ucret|kaç para|kac para|ne kadar|kaça|kaca|metrekare(si)?\s*(kaç|ne)|indirim|kampanya/i;
 const CHANNELS = ['instagram_comment', 'facebook_comment', 'threads_comment', 'youtube_comment'];
 const LABEL: Record<string, string> = { instagram_comment: 'Instagram', facebook_comment: 'Facebook', threads_comment: 'Threads', youtube_comment: 'YouTube' };
 const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim();

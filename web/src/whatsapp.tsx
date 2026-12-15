@@ -10,7 +10,6 @@ export function WhatsAppBox({ p, reload }: { p: any; reload: () => void }) {
   const [f, setF] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const c = p.connections[0];
-  const auto = c ? c.config?.auto_reply !== false : true;
   async function save() {
     setBusy(true);
     try {
@@ -22,12 +21,9 @@ export function WhatsAppBox({ p, reload }: { p: any; reload: () => void }) {
   }
   return (
     <div className="stack">
-      {c?.status === 'connected' && (
-        <label className="row" style={{ gap: 8, alignItems: 'center' }}>
-          <input type="checkbox" checked={auto} onChange={async (e) => { try { await api('/api/ws/whatsapp/auto-reply', { body: { enabled: e.target.checked } }); toast(e.target.checked ? 'Otomatik yanıt açık' : 'Otomatik yanıt kapalı'); reload(); } catch (er: any) { toast(er.message, 'err'); } }} />
-          Satış asistanı gelen mesajları otomatik yanıtlasın
-        </label>
-      )}
+      <div className="alert info" style={{ margin: 0 }}>
+        <b>Yalnız okuma ve öğrenme.</b> RGN AI bu WhatsApp hattında müşteriye mesaj göndermez, otomatik yanıt vermez. Telefondaki WhatsApp Business uygulamasından verdiğiniz cevaplardan ve geçmiş sohbetlerden öğrenir; numara ve ad saklanmaz, kayıtlar 12 ay sonra silinir.
+      </div>
       {form ? (
         <div className="stack">
           {form === 'meta' ? (
@@ -35,7 +31,7 @@ export function WhatsAppBox({ p, reload }: { p: any; reload: () => void }) {
               <Field label="Phone Number ID"><input value={f.phone_number_id ?? ''} onChange={(e) => setF({ ...f, phone_number_id: e.target.value })} /></Field>
               <Field label="WhatsApp Business Account ID (WABA)"><input value={f.waba_id ?? ''} onChange={(e) => setF({ ...f, waba_id: e.target.value })} /></Field>
               <Field label="Kalıcı erişim anahtarı (System User token)"><input type="password" autoComplete="off" value={f.token ?? ''} onChange={(e) => setF({ ...f, token: e.target.value })} /></Field>
-              <p className="faint">Meta Business Suite → WhatsApp Yöneticisi / developers.facebook.com → uygulamanız → WhatsApp → API Kurulumu. Webhook adresi: <code className="mono">{setup?.webhook_url}</code> (alan: messages).</p>
+              <p className="faint">Meta Business Suite → WhatsApp Yöneticisi / developers.facebook.com → uygulamanız → WhatsApp → API Kurulumu. Webhook adresi: <code className="mono">{setup?.webhook_url}</code> (alanlar: messages, smb_message_echoes, history, smb_app_state_sync).</p>
             </>
           ) : (
             <>
@@ -54,6 +50,73 @@ export function WhatsAppBox({ p, reload }: { p: any; reload: () => void }) {
         </div>
       )}
       {c?.last_error && <p className="faint">Son hata: {c.last_error}</p>}
+      {c && <WaLearned />}
+    </div>
+  );
+}
+
+const HIST: Record<string, string> = { running: 'geçmiş aktarılıyor', done: 'geçmiş aktarıldı', off: 'geçmiş paylaşılmadı', error: 'geçmiş alınamadı' };
+const STATUS: Record<string, string> = { learned: 'Öğrenildi', asked: 'Size soruldu', known: 'Daha önce cevapladınız' };
+
+/** "WhatsApp'tan öğrenilenler": sayılar + liste, istenen madde hafızadan kaldırılabilir */
+export function WaLearned() {
+  const toast = useToast();
+  const { data, reload } = useApi<any>('/api/ws/whatsapp/learned');
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState('');
+  if (!data) return null;
+  const k = data.counts ?? {};
+  const h = data.history ?? {};
+  async function remove(id: string) {
+    setBusy(id);
+    try { await api(`/api/ws/whatsapp/learned/${id}`, { method: 'DELETE' }); toast('Hafızadan kaldırıldı'); reload(); }
+    catch (e: any) { toast(e.message, 'err'); } finally { setBusy(''); }
+  }
+  async function run() {
+    setBusy('run');
+    try { const r = await api('/api/ws/whatsapp/learned/run', { body: {} }); toast(`${r.learned} yeni bilgi öğrenildi`); reload(); }
+    catch (e: any) { toast(e.message, 'err'); } finally { setBusy(''); }
+  }
+  const stat = (n: any, label: string) => (
+    <div style={{ flex: '1 1 110px', padding: '10px 12px', border: '1px solid #e6e9ef', borderRadius: 10, background: '#fff' }}>
+      <div style={{ fontSize: 20, fontWeight: 600 }}>{Number(n ?? 0).toLocaleString('tr-TR')}</div>
+      <div className="faint" style={{ fontSize: 12 }}>{label}</div>
+    </div>
+  );
+  return (
+    <div className="stack" style={{ background: '#f7f9fc', border: '1px solid #e6e9ef', borderRadius: 12, padding: 14 }}>
+      <div className="row between" style={{ alignItems: 'center' }}>
+        <b>WhatsApp'tan öğrenilenler</b>
+        <span className="faint" style={{ fontSize: 12 }}>{h.status ? `${HIST[h.status] ?? h.status}${h.progress != null && h.status === 'running' ? ` · %${h.progress}` : ''}` : ''}</span>
+      </div>
+      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+        {stat(k.learned, 'öğrenilen cevap')}
+        {stat(k.asked, 'size sorulan')}
+        {stat(k.threads, 'okunan sohbet')}
+        {stat(k.replies, 'telefondan cevap')}
+      </div>
+      <p className="faint" style={{ margin: 0, fontSize: 12 }}>Fiyat, ön ödeme ve kişisel bilgi içeren mesajlar öğrenilmez. Kritik konular (garanti, teslim, ödeme, bölge…) önce Onaylar'da size sorulur.</p>
+      <div className="row" style={{ gap: 8 }}>
+        <button className="btn sm" onClick={() => setOpen(!open)}>{open ? 'Listeyi gizle' : `Listeyi göster (${(data.items ?? []).length})`}</button>
+        <Btn className="btn sm ghost" loading={busy === 'run'} onClick={run}>Şimdi öğren</Btn>
+      </div>
+      {open && (
+        <div className="stack" style={{ gap: 6 }}>
+          {(data.items ?? []).length === 0 && <p className="faint">Henüz öğrenilen bir şey yok.</p>}
+          {(data.items ?? []).map((it: any) => (
+            <div key={it.id} style={{ background: '#fff', border: '1px solid #e6e9ef', borderRadius: 10, padding: '8px 10px' }}>
+              <div className="row between" style={{ alignItems: 'flex-start', gap: 8 }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 13 }}><span className="faint">Soru: </span>{it.question}</div>
+                  <div style={{ fontSize: 13, marginTop: 2 }}><span className="faint">Cevap: </span>{it.answer}</div>
+                  <div className="faint" style={{ fontSize: 11, marginTop: 4 }}>{STATUS[it.status] ?? it.status} · {new Date(it.msg_at).toLocaleDateString('tr-TR')}</div>
+                </div>
+                <Btn className="btn sm ghost" loading={busy === it.id} onClick={() => remove(it.id)}>Kaldır</Btn>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

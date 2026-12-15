@@ -173,6 +173,7 @@ export function startScanner(ms = 5 * 60 * 1000) {
     await enqueue('dept_tick', {}, { key: `dept_tick:${hour}`, maxAttempts: 1 }).catch(() => {});
     await import('./karne.js').then((k) => k.scheduleHookScore()).catch(() => {});
     await import('./qamemory.js').then((m) => m.scheduleQaMemory()).catch(() => {});
+    await import('./walearn.js').then((m) => m.scheduleWaJobs()).catch(() => {});
     await import('./learning.js').then((m) => m.scheduleTriage()).catch(() => {});
     await enqueue('fb_note_cleanup', {}, { key: `fbnote:${hour}`, maxAttempts: 1 }).catch(() => {});
     // Rakipler: 6 saatte bir senkron (canlıya yakın takip) + haftada 2 kez otomatik keşif; CEO her sabah kendiliğinden çalışır
