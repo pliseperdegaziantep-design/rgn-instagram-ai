@@ -1,16 +1,56 @@
 {
-  "name": "rgn-instagram-ai",
+  "name": "rgn-ai",
   "version": "1.0.0",
-  "private": true,
-  "description": "Instagram webhook service for RGN AI",
-  "main": "launcher.js",
+  "description": "",
+  "main": "index.js",
   "scripts": {
-    "start": "node launcher.js"
+    "dev": "tsx watch server/index.ts",
+    "dev:web": "vite",
+    "build": "vite build && node scripts/build-site.mjs && mkdir -p site/img && (cp docs/screens/0[34]-*.png site/img/ 2>/dev/null || true)",
+    "start": "tsx server/index.ts",
+    "migrate": "tsx scripts/migrate.ts",
+    "seed": "tsx scripts/seed-pilot.ts",
+    "test": "vitest run",
+    "typecheck": "tsc && tsc -p web",
+    "backup": "bash scripts/backup.sh",
+    "restore": "bash scripts/restore.sh"
   },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@fastify/cookie": "^11.1.5",
+    "@fastify/multipart": "^10.1.8",
+    "@fastify/rate-limit": "^11.2.2",
+    "@fastify/static": "^10.1.11",
+    "@lonca/hepsiburada": "^1.4.0",
+    "@types/nodemailer": "^8.0.2",
+    "@vitejs/plugin-react": "^6.3.0",
+    "fastify": "^5.12.8",
+    "mammoth": "^1.13.0",
+    "nodemailer": "^10.5.0",
+    "pdf-parse": "^1.1.1",
+    "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.15",
+    "vite": "^8.3.8",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.0"
+  },
+  "type": "module",
+  "private": true,
   "engines": {
     "node": ">=20"
   },
-  "dependencies": {
-    "express": "^4.21.2"
+  "optionalDependencies": {
+    "ffmpeg-static": "^5.2.0"
   }
 }

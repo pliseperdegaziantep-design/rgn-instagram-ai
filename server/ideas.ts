@@ -1,0 +1,202 @@
+// İçerik önerileri (Ferhat'ın talebi, 21.11.2026): hesabın gerçek Reels verisine ve marka hafızasına göre
+// "kanıtlanmış" (tutmuş videonun geliştirilmiş tekrarı) ve "denenecek" (tek değişkenli deney) video fikirleri.
+// Öneriler tablo halinde gösterilir; kullanıcı beğendiğini tarih seçip takvime alır (otomatik takvime yazılmaz).
+import { SKOOL_RULES } from './skool.js';
+import { hookLesson } from './karne.js';
+import { assertAiAllowed } from './aigate.js';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { q, one } from './db.js';
+import { wsAuth, bad, notFound, idParam } from './http.js';
+import { audit } from './settings.js';
+import { enqueue, registerJob } from './jobs.js';
+import { chat, costUsd } from './ai/provider.js';
+import { zonedToUtc } from './time.js';
+import { CAPTION_MARK } from './caption.js';
+import { reelsStats } from './growth.js';
+
+const SYS = `Sen perakende plise perde markası için çalışan kıdemli bir kısa video (Reels/TikTok/Shorts) içerik stratejistisin.
+Görev: hesabın GERÇEK video istatistiklerine ve marka hafızasına dayanarak çekilecek video önerileri hazırlamak.
+
+Kesin kurallar:
+- "kanitli" öneri: verideki tutmuş bir videonun (yüksek izlenme, paylaşım, kaydetme ya da izlenme süresi) geliştirilmiş tekrarıdır. "evidence" alanına o videonun GERÇEK sayılarını verideki gibi yaz (ör. "1,4 Mn izlenme, Ara 2025 — vidalı plise elinde"). Veride olmayan sayı UYDURMA.
+- "deney" öneri: kanıtlı formatlardan birinde TEK değişken değiştirir (kanca türü, ilk görüntü, süre, konu açısı) ya da marka hafızasında geçen rakip/trend bulgusunu uyarlar. "test_variable" alanına neyin test edildiğini yaz, "evidence" alanına dayanağını yaz.
+- Takvimde zaten olan konuları tekrar önerme.
+- Video sahibi kameraya konuşur; ilk saniyede el perdede, selam yok, logo sadece sonda. Kanca söz + ilk görüntü olarak yazılır.
+- Başlık kutusu (beyaz kutu, siyah yazı) en fazla 6 kelime, büyük harf.
+- Fiyat, ücret, rakamlı yalıtım iddiası yazma. Kancalı (delmeden) montaj YALNIZCA cam balkon; PVC/pimapen pencere vidalı. Seri adı "Honeycomp".
+- Ödeme cümlesi gerekirse: "Ön ödeme yok; perdeniz elinize ulaşınca kapıda ödersiniz." Gaziantep'te keşif ücretsiz.
+- Kapanış (sözlü CTA): "Kaybetmemek için kaydet, perde alacak birine gönder. Evinize şimdiden hayırlı olsun."
+- caption: paylaşılacak açıklama; ana anahtar kelimeyle başlar (cam balkon perdesi / plise perde / delmeden perde), yorum sorusu içerir, en fazla 2 emoji, sonunda 3-5 hashtag.
+- score: 1-100 arası, tutma ihtimali (kanıtın gücüne göre).
+- flow içinde edit notları da olsun: boşluksuz tempo, en geç 10 sn'de bir görüntü/açı değişimi, kelime kelime altyazı.
+
+${SKOOL_RULES}
+
+Yanıtı YALNIZCA JSON dizi olarak ver:
+[{"kind":"kanitli|deney","topic":"","hook_a":"","hook_b":"","box_a":"","box_b":"","flow":"adım adım konuşma ve çekim akışı","why":"neden tutar (1-2 cümle)","evidence":"","test_variable":"","format":"konuşan kafa / elde ürün / önce-sonra / kronometre ...","duration_s":20,"question":"yorum sorusu","caption":"","score":80}]`;
+
+function parse(t: string): any[] | null {
+  const s = t.indexOf('[');
+  const e = t.lastIndexOf(']');
+  if (s < 0 || e <= s) return null;
+  try {
+    const j = JSON.parse(t.slice(s, e + 1));
+    return Array.isArray(j) ? j : null;
+  } catch {
+    return null;
+  }
+}
+const fmtN = (n: any) => (n == null ? '?' : Number(n) >= 1e6 ? (Number(n) / 1e6).toFixed(1).replace('.', ',') + ' Mn' : Number(n) >= 1e3 ? Math.round(Number(n) / 1e3) + ' B' : String(n));
+
+async function generate(ws: string, runId: string, count: number, note?: string | null) {
+  await assertAiAllowed(ws);
+  const w = await one<any>(`SELECT name FROM workspaces WHERE id=$1`, [ws]);
+  // reelsStats { reels: [...] } döndürür; önceden dizi sanıldığı için izlenme verisi istemlere hiç girmiyordu
+  const rs: any = await reelsStats(ws).catch(() => null);
+  const all: any[] = Array.isArray(rs) ? rs : Array.isArray(rs?.reels) ? rs.reels : [];
+  const lesson = await hookLesson(ws).catch(() => '');
+  const reels = [...(Array.isArray(all) ? all : [])].filter((r) => r.views != null).sort((x, y) => (y.views ?? 0) - (x.views ?? 0)).slice(0, 25);
+  const vs = (Array.isArray(all) ? all : []).filter((r) => r.views != null && r.posted_at && Date.now() - new Date(r.posted_at).getTime() < 90 * 864e5).map((r) => +r.views).sort((a, b) => a - b);
+  const med = vs.length ? { m: vs[Math.floor(vs.length / 2)] } : null;
+  const docs = await q<any>(
+    `SELECT title, raw_text FROM knowledge_sources WHERE workspace_id=$1 AND status='ready' AND (title ILIKE '%Reels%analiz%' OR title ILIKE '%öğrenme günlüğü%' OR title ILIKE '%Marka kitabı%' OR title ILIKE '%Çekim planı%' OR title ILIKE '%Haftalık içerik%') ORDER BY created_at DESC LIMIT 6`,
+    [ws],
+  ).catch(() => [] as any[]);
+  const cal = await q<any>(`SELECT title FROM content_items WHERE workspace_id=$1 AND scheduled_at > now() - interval '3 days' AND format <> 'reply' ORDER BY scheduled_at LIMIT 40`, [ws]);
+  const recent = await q<any>(`SELECT topic FROM content_ideas WHERE workspace_id=$1 AND created_at > now() - interval '14 days' LIMIT 60`, [ws]);
+  const capNote = await one<any>(`SELECT caption_note FROM autopost_settings WHERE workspace_id=$1`, [ws]).catch(() => null);
+  const user = [
+    `Marka: ${w?.name ?? ''}`,
+    capNote?.caption_note ? `MARKA KURALLARI:\n${capNote.caption_note}` : '',
+    `Son 90 gün medyan izlenme: ${med?.m ? Math.round(med.m) : '?'}`,
+    lesson,
+    reels.length
+      ? `EN ÇOK İZLENEN REELS (RGN AI verisi):\n${reels.map((r, i) => `${i + 1}. ${String(r.posted_at ?? '').slice(0, 10)} · ${fmtN(r.views)} izlenme · ort. izlenme ${r.avg_watch_time_s ?? '?'} sn · geçme %${r.skip_rate ?? '?'} · ${r.shares ?? 0} paylaşım · ${r.saved ?? 0} kaydetme · kanca: ${String(r.ai_tags?.hook_text ?? '').slice(0, 60)} · konu: ${String(r.ai_tags?.topic ?? '').slice(0, 50)}`).join('\n')}`
+      : '',
+    ...docs.map((d) => `MARKA HAFIZASI — ${d.title}:\n${String(d.raw_text ?? '').slice(0, 3500)}`),
+    cal.length ? `TAKVİMDE ZATEN OLANLAR (tekrar önerme):\n${cal.map((c) => '- ' + c.title).join('\n')}` : '',
+    recent.length ? `SON 14 GÜNDE ÖNERİLENLER (farklı açılar bul):\n${recent.map((c) => '- ' + c.topic).join('\n')}` : '',
+    note ? `Ekipten not: ${note}` : '',
+  ].filter(Boolean).join('\n\n');
+  // Uzun yanıt kesilmesin diye iki küçük parti: önce kanıtlılar, sonra deneyler
+  const nK = Math.max(1, Math.round(count * 0.7));
+  const parts: [string, number][] = [];
+  for (let left = nK; left > 0; left -= 4) parts.push(['kanitli', Math.min(4, left)]);
+  for (let left = Math.max(1, count - nK); left > 0; left -= 4) parts.push(['deney', Math.min(4, left)]);
+  let arr: any[] = [];
+  let last = '';
+  for (const [kind, n] of parts) {
+    const ask = `\n\nİstenen: tam ${n} adet "${kind}" öneri. En güçlüden zayıfa sırala. "flow" en fazla 6 kısa adım, her alan kısa ve net olsun.${arr.length ? `\nZaten önerilenler (tekrar etme): ${arr.map((x) => x.topic).join('; ')}` : ''}`;
+    let got: any[] | null = null;
+    for (let i = 0; i < 2 && !got; i++) {
+      const r = await chat(SYS, user + ask + (i ? '\n\nÖNEMLİ: Yalnızca JSON dizi döndür, açıklama yazma.' : ''), { maxTokens: 10000 });
+      await q(`INSERT INTO usage_events(workspace_id,provider,model,input_tokens,output_tokens,cost_usd,provider_request_id,is_mock) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [
+        ws, r.provider, r.model, r.inputTokens, r.outputTokens, costUsd(r.inputTokens, r.outputTokens, r.isMock), r.requestId, r.isMock,
+      ]).catch(() => {});
+      last = `${kind}: ${r.truncated ? 'kesildi' : 'tamam'}, ${r.text.length} karakter, ${r.outputTokens} token: ${r.text.slice(0, 120)}`;
+      got = parse(r.text);
+    }
+    if (got) arr.push(...got.slice(0, n).map((x) => ({ ...x, kind })));
+    else await q(`UPDATE content_idea_runs SET error=coalesce(error,'') || $2 WHERE id=$1`, [runId, last.slice(0, 200) + ' | ']).catch(() => {});
+  }
+  if (!arr?.length) throw new Error('Yapay zekâ önerileri okunamadı: ' + last);
+  const bad = /\d[\d.,]*\s*(TL|₺)|honeycomb/i;
+  let n = 0;
+  for (const x of arr.slice(0, count)) {
+    const all = JSON.stringify(x);
+    if (bad.test(all)) continue;
+    const s = (v: any, m: number) => (v == null ? null : String(v).trim().slice(0, m));
+    await q(
+      `INSERT INTO content_ideas(workspace_id,run_id,kind,topic,hook_a,hook_b,box_a,box_b,flow,why,evidence,test_variable,format,duration_s,question,caption,score)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+      [ws, runId, x.kind === 'deney' ? 'deney' : 'kanitli', s(x.topic, 200) || 'Video önerisi', s(x.hook_a, 400), s(x.hook_b, 400), s(x.box_a, 80), s(x.box_b, 80), s(x.flow, 3000), s(x.why, 600), s(x.evidence, 400), s(x.test_variable, 300), s(x.format, 120), Number.isFinite(+x.duration_s) ? Math.round(+x.duration_s) : null, s(x.question, 300), s(x.caption, 2200), Number.isFinite(+x.score) ? Math.max(1, Math.min(100, Math.round(+x.score))) : null],
+    );
+    n++;
+  }
+  return n;
+}
+
+registerJob('ideas_generate', async (p: { workspaceId: string; runId: string; count: number; note?: string }) => {
+  try {
+    const n = await generate(p.workspaceId, p.runId, p.count, p.note);
+    await q(`UPDATE content_idea_runs SET status='done', finished_at=now() WHERE id=$1`, [p.runId]);
+    await q(`INSERT INTO notifications(workspace_id,kind,title,body,link) VALUES ($1,'ideas',$2,$3,'/icerik')`, [p.workspaceId, `${n} yeni içerik önerisi hazır`, 'İçerik stüdyosunda kanıtlanmış ve denenecek video önerilerini inceleyin.']).catch(() => {});
+  } catch (e: any) {
+    await q(`UPDATE content_idea_runs SET status='failed', error=$2, finished_at=now() WHERE id=$1`, [p.runId, String(e?.message ?? e).slice(0, 400)]);
+  }
+});
+
+function scriptBody(i: any) {
+  const lines = [
+    `🎬 ÇEKİM SENARYOSU (paylaşılmaz)`,
+    ``,
+    `${i.kind === 'deney' ? 'DENEY' : 'KANITLI'} · ${i.topic}${i.format ? ' · ' + i.format : ''}${i.duration_s ? ' · ~' + i.duration_s + ' sn' : ''}`,
+    i.evidence ? `KANIT: ${i.evidence}` : '',
+    i.test_variable ? `TEST EDİLEN: ${i.test_variable}` : '',
+    ``,
+    `KANCA A: ${i.hook_a ?? ''}`,
+    `KANCA B: ${i.hook_b ?? ''}`,
+    ``,
+    `BAŞLIK KUTUSU A: ${i.box_a ?? ''}`,
+    `BAŞLIK KUTUSU B: ${i.box_b ?? ''}`,
+    ``,
+    `KONUŞMA / AKIŞ:\n${i.flow ?? ''}`,
+    i.question ? `\nYORUM SORUSU: ${i.question}` : '',
+    `\nKAPANIŞ: Evinize şimdiden hayırlı olsun.`,
+    `KURALLAR: İlk saniyede el perdede, selam yok, logo sadece sonda. Başlık kutusu (beyaz, siyah yazı) güvenli alanda, yüzü kapatmaz. Müzik yok (trend sesini sen eklersin). Fiyat söylenmez.`,
+    ``,
+    CAPTION_MARK,
+    ``,
+    i.caption ?? i.topic,
+  ];
+  return lines.filter((l) => l !== '').join('\n').replace(new RegExp(`\n${CAPTION_MARK}`), `\n\n${CAPTION_MARK}\n`);
+}
+
+export async function registerIdeas(app: FastifyInstance) {
+  app.get('/api/ws/ideas', async (req) => {
+    const ctx = await wsAuth(req, 'content.read');
+    const run = await one<any>(`SELECT id,status,error,created_at,finished_at FROM content_idea_runs WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT 1`, [ctx.workspaceId]);
+    const items = await q<any>(
+      `SELECT i.*, c.scheduled_at FROM content_ideas i LEFT JOIN content_items c ON c.id=i.content_item_id
+        WHERE i.workspace_id=$1 AND (i.status='new' OR (i.status='scheduled' AND i.created_at > now() - interval '14 days'))
+        ORDER BY (i.status='new') DESC, (i.kind='kanitli') DESC, i.score DESC NULLS LAST, i.created_at DESC LIMIT 60`,
+      [ctx.workspaceId],
+    );
+    return { run, items };
+  });
+  app.post('/api/ws/ideas/generate', async (req) => {
+    const ctx = await wsAuth(req, 'content.write');
+    const b = z.object({ count: z.number().int().min(3).max(14).optional(), note: z.string().trim().max(400).optional() }).parse(req.body ?? {});
+    const busy = await one<any>(`SELECT id FROM content_idea_runs WHERE workspace_id=$1 AND status='running' AND created_at > now() - interval '6 minutes'`, [ctx.workspaceId]);
+    if (busy) return { run_id: busy.id, already: true };
+    const r = await one<any>(`INSERT INTO content_idea_runs(workspace_id,note) VALUES ($1,$2) RETURNING id`, [ctx.workspaceId, b.note ?? null]);
+    await enqueue('ideas_generate', { workspaceId: ctx.workspaceId, runId: r.id, count: b.count ?? 10, note: b.note }, { workspaceId: ctx.workspaceId, key: `ideas:${r.id}`, maxAttempts: 1 });
+    await audit({ workspaceId: ctx.workspaceId, userId: ctx.userId, action: 'ideas.generate', targetId: r.id });
+    return { run_id: r.id };
+  });
+  app.post('/api/ws/ideas/:id/schedule', async (req) => {
+    const ctx = await wsAuth(req, 'content.approve');
+    const b = z.object({ local: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/), timezone: z.string().max(64).optional() }).parse(req.body);
+    const i = await one<any>(`SELECT * FROM content_ideas WHERE id=$1 AND workspace_id=$2`, [idParam(req), ctx.workspaceId]);
+    if (!i) throw notFound();
+    if (i.status === 'scheduled' && i.content_item_id) throw bad('Bu öneri zaten takvimde.');
+    const at = zonedToUtc(b.local, b.timezone ?? ctx.timezone ?? 'Europe/Istanbul');
+    if (new Date(at).getTime() < Date.now() - 60000) throw bad('Geçmiş bir tarih seçtiniz.');
+    const title = `${i.kind === 'deney' ? 'Deney' : 'Kanıtlı'} · ${i.topic}`.slice(0, 200);
+    const c = await one<any>(
+      `INSERT INTO content_items(workspace_id,title,format,channel,status,body,scheduled_at,created_by,auto_publish,goal) VALUES ($1,$2,'reels_script','instagram','approved',$3,$4,$5,true,$6) RETURNING id`,
+      [ctx.workspaceId, title, scriptBody(i), at, ctx.userId, i.why ?? null],
+    );
+    await q(`INSERT INTO content_versions(workspace_id,content_item_id,version,title,body,edited_by) VALUES ($1,$2,1,$3,$4,$5)`, [ctx.workspaceId, c.id, title, scriptBody(i), ctx.userId]).catch(() => {});
+    await q(`UPDATE content_ideas SET status='scheduled', content_item_id=$2 WHERE id=$1`, [i.id, c.id]);
+    await audit({ workspaceId: ctx.workspaceId, userId: ctx.userId, action: 'ideas.schedule', targetId: i.id, meta: { content_id: c.id, at } });
+    return { content_id: c.id, scheduled_at: at };
+  });
+  app.post('/api/ws/ideas/:id/dismiss', async (req) => {
+    const ctx = await wsAuth(req, 'content.write');
+    const r = await one(`UPDATE content_ideas SET status='dismissed' WHERE id=$1 AND workspace_id=$2 AND status='new' RETURNING id`, [idParam(req), ctx.workspaceId]);
+    if (!r) throw notFound();
+    return { ok: true };
+  });
+}
