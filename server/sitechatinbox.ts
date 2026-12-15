@@ -96,6 +96,7 @@ const userPhone = (messages: ChatMsg[]) => {
 const ListQ = z.object({
   period: z.enum(['today', '7d', '30d', 'all']).catch('30d'),
   filter: z.enum(['all', 'handoff', 'phone', 'price', 'order', 'lead', 'unread']).catch('all'),
+  source: z.enum(['all', 'rgn_widget', 'plisa_v2']).catch('all'),
   page: z.enum(['all', 'urun', 'olcu', 'ana', 'diger']).catch('all'),
   q: z.string().trim().max(80).catch(''),
   offset: z.coerce.number().int().min(0).max(100000).catch(0),
@@ -104,21 +105,24 @@ const ListQ = z.object({
 
 const UNREAD = `(s.updated_at > coalesce(r.seen_at, w.seen_all_at, '-infinity'::timestamptz))`;
 const HAS_PHONE = `(s.contact_id IS NOT NULL OR coalesce((s.insights->>'has_phone')::boolean, false))`;
+// Talep: RGN'nin siteye gönderdiği (site_leads) ya da sitenin kendisinin açtığı (Plisa V2 formu -> site_lead_ref).
+const HAS_LEAD = `(l.id IS NOT NULL OR s.site_lead_ref IS NOT NULL)`;
 const FROM = `FROM chat_sessions s
   LEFT JOIN contacts c ON c.id=s.contact_id
   LEFT JOIN site_leads l ON s.conversation_id IS NOT NULL AND l.conversation_id=s.conversation_id
   LEFT JOIN chat_session_reads r ON r.session_id=s.id AND r.user_id=$2
   LEFT JOIN chat_inbox_seen w ON w.workspace_id=s.workspace_id AND w.user_id=$2`;
 const COLS = `s.id, s.page_url, s.msg_count, s.handoff, s.contact_id, s.conversation_id, (s.cost_usd + s.ai_summary_cost) cost_usd, s.is_mock, s.created_at, s.updated_at,
-  s.insights, s.ai_summary, c.name contact_name, ${HAS_PHONE} has_phone, ${UNREAD} unread,
+  s.insights, s.ai_summary, s.source, s.site_lead_ref, s.site_quote_no, c.name contact_name, ${HAS_PHONE} has_phone, ${UNREAD} unread,
   l.id lead_id, l.status lead_status, l.site_ref lead_ref, l.site_stage lead_stage, l.site_assignee lead_assignee`;
 
 function rowOut(x: any) {
   const ins: Insights = x.insights ?? extractInsights([], x.page_url);
-  const lead = x.lead_id ? { id: x.lead_id, status: x.lead_status, ref: x.lead_ref, stage: x.lead_stage, assignee: x.lead_assignee } : null;
+  const lead = x.lead_id ? { id: x.lead_id, status: x.lead_status, ref: x.lead_ref, stage: x.lead_stage, assignee: x.lead_assignee, by_site: false }
+    : x.site_lead_ref ? { id: null, status: 'iletildi', ref: x.site_lead_ref, stage: null, assignee: null, by_site: true } : null;
   const { topic, v, ...rest } = ins;
   return {
-    id: x.id, page_url: x.page_url, msg_count: x.msg_count, handoff: x.handoff, conversation_id: x.conversation_id, cost_usd: Number(x.cost_usd ?? 0), is_mock: x.is_mock,
+    id: x.id, source: x.source ?? 'rgn_widget', quote_no: x.site_quote_no ?? null, page_url: x.page_url, msg_count: x.msg_count, handoff: x.handoff, conversation_id: x.conversation_id, cost_usd: Number(x.cost_usd ?? 0), is_mock: x.is_mock,
     created_at: x.created_at, updated_at: x.updated_at, contact_name: x.contact_name ?? null, has_phone: !!x.has_phone, unread: !!x.unread, lead,
     summary: x.ai_summary || topic, summary_source: x.ai_summary ? 'ai' : 'kural', insights: rest,
     outcome: classifyOutcome({ has_lead: !!lead, has_contact: !!x.contact_id, handoff: x.handoff }, ins),
@@ -153,7 +157,8 @@ export async function registerSiteChatInbox(app: FastifyInstance) {
     if (f.filter === 'phone') conds.push(HAS_PHONE);
     if (f.filter === 'price') conds.push(`coalesce((s.insights->>'price_asked')::boolean, false)`);
     if (f.filter === 'order') conds.push(`coalesce((s.insights->>'order_intent')::boolean, false)`);
-    if (f.filter === 'lead') conds.push('l.id IS NOT NULL');
+    if (f.filter === 'lead') conds.push(HAS_LEAD);
+    if (f.source !== 'all') { params.push(f.source); conds.push(`s.source = $${params.length}`); }
     if (f.filter === 'unread') conds.push(UNREAD);
     if (f.page !== 'all') { params.push(f.page); conds.push(`s.insights->>'page_kind' = $${params.length}`); }
     if (f.q) {
@@ -163,7 +168,7 @@ export async function registerSiteChatInbox(app: FastifyInstance) {
     const where = conds.join(' AND ');
     const summary = await one<any>(
       `SELECT count(*)::int sessions, count(*) FILTER (WHERE s.handoff)::int handoffs, count(*) FILTER (WHERE ${HAS_PHONE})::int phones,
-              count(l.id)::int leads, coalesce(sum(s.cost_usd + s.ai_summary_cost),0)::float cost, count(*) FILTER (WHERE ${UNREAD})::int unread
+              count(*) FILTER (WHERE ${HAS_LEAD})::int leads, count(*) FILTER (WHERE s.source='plisa_v2')::int plisa, coalesce(sum(s.cost_usd + s.ai_summary_cost),0)::float cost, count(*) FILTER (WHERE ${UNREAD})::int unread
          ${FROM} WHERE ${base}`,
       [ws, ctx.userId, since],
     );
@@ -220,12 +225,13 @@ export async function registerSiteChatInbox(app: FastifyInstance) {
     const ws = ctx.workspaceId!;
     const x = await loadOne(ws, ctx.userId, idParam(req));
     if (!x) throw notFound();
+    const out = rowOut(x);
+    // Talep zaten var (RGN'den gönderilmiş ya da Plisa V2 formuyla sitede açılmış): ikinci talep açılmaz.
+    if (out.lead) return { ok: true, already: true, lead: out.lead };
     const phone = intl(x.contact_phone) ?? userPhone(x.messages);
     if (!phone) throw bad('Bu sohbette telefon numarası yok; talep oluşturulamaz.');
     const cfg = siteLeadConfig();
     if (!cfg || cfg.workspaceId !== ws) throw bad('Site talep köprüsü bu çalışma alanı için ayarlı değil (SITE_LEAD_SECRET / SITE_LEAD_WORKSPACE).');
-    const out = rowOut(x);
-    if (out.lead) return { ok: true, already: true, lead: out.lead };
     const ins = out.insights;
     let conversationId: string | null = x.conversation_id;
     if (!conversationId) {

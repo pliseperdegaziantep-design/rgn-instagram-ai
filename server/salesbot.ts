@@ -542,7 +542,7 @@ export async function registerSalesBot(app: FastifyInstance) {
     }
     const wa = widget.whatsapp ? `https://wa.me/${widget.whatsapp}` : null;
     if (sess.msg_count >= MAX_SESSION_MESSAGES) return { token, reply: 'Bu sohbette mesaj sınırına ulaşıldı. Devam etmek için ustamıza yazabilirsiniz.', ask_contact: true, handoff: true, whatsapp_url: wa };
-    const today = await one<any>(`SELECT coalesce(sum(msg_count),0)::int n FROM chat_sessions WHERE widget_id=$1 AND updated_at >= date_trunc('day', now())`, [widget.id]);
+    const today = await one<any>(`SELECT coalesce(sum(msg_count),0)::int n FROM chat_sessions WHERE widget_id=$1 AND source='rgn_widget' AND updated_at >= date_trunc('day', now())`, [widget.id]);
     let out: { reply: string; ask_contact: boolean; handoff: boolean; order?: boolean; cost?: number; isMock?: boolean };
     if (today.n >= widget.daily_message_cap || !aiStatus().configured || !(await monthlyBudgetOk(widget.workspace_id))) {
       out = { reply: fallbackReply(widget), ask_contact: true, handoff: true };

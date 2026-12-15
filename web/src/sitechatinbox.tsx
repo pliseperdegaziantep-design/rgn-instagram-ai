@@ -11,6 +11,12 @@ const OUTCOME: Record<Outcome, [string, string]> = {
 const PERIODS: [string, string][] = [['today', 'Bugün'], ['7d', '7 gün'], ['30d', '30 gün'], ['all', 'Tümü']];
 const FILTERS: [string, string][] = [['all', 'Tümü'], ['unread', 'Okunmamış'], ['handoff', 'Ustaya devir'], ['phone', 'Telefon bıraktı'], ['price', 'Fiyat sordu'], ['order', 'Sipariş niyeti'], ['lead', 'Talep oluşan']];
 const PAGES: [string, string][] = [['all', 'Tüm sayfalar'], ['urun', 'Ürün sayfası'], ['olcu', 'Ölçü sayfası'], ['ana', 'Ana sayfa'], ['diger', 'Diğer sayfalar']];
+const SOURCES: [string, string][] = [['all', 'Tüm botlar'], ['plisa_v2', 'Plisa V2 (site)'], ['rgn_widget', 'RGN widget']];
+const PlisaChip = ({ x }: { x: any }) => (x.source === 'plisa_v2' ? <span className="badge info" title="pliseperdegaziantep.com Plisa V2 sohbeti (siteden aktarıldı)">Plisa V2</span> : null);
+function leadText(l: any) {
+  if (l.by_site) return `Talep oluştu${l.ref ? ` · ${l.ref}` : ''} · sitede`;
+  return `${l.ref ? `Talep ${l.ref}` : 'Talep'}${l.stage ? ` · ${STAGE[l.stage] ?? l.stage}` : ''}${l.assignee ? ` · ${l.assignee}` : ''}`;
+}
 const PAGE_LABEL: Record<string, string> = { urun: 'Ürün sayfası', olcu: 'Ölçü sayfası', ana: 'Ana sayfa', diger: 'Diğer sayfa' };
 const STAGE: Record<string, string> = { yeni: 'Yeni talep', iletisim: 'Arandı', kesif: 'Keşif/ölçü planlandı', teklif: 'Teklif verildi', siparis: 'Siparişe döndü', kayip: 'Olmadı' };
 const LEAD_STATUS: Record<string, string> = { bekliyor: 'Siteye gönderiliyor', iletildi: 'Siteye iletildi', hata: 'Gönderilemedi, yeniden denenecek', gecersiz: 'Site kabul etmedi' };
@@ -58,6 +64,7 @@ function Row({ x, on, onClick }: { x: any; on: boolean; onClick: () => void }) {
         {x.unread && <span className="sc-dot" aria-label="Okunmamış" />}
         <b className="sc-name">{x.contact_name ?? 'Anonim ziyaretçi'}</b>
         <span className={`sc-out ${cls}`}>{label}</span>
+        <PlisaChip x={x} />
         {x.is_mock && <span className="badge">TEST</span>}
         <span className="sc-time" title={fmtDate(x.updated_at)}>{ago(x.updated_at)}</span>
       </div>
@@ -99,7 +106,7 @@ function Detail({ id, canDelete, canReply, bridge, onChanged, onDeleted, onClose
     onDeleted();
   });
   const [label, cls] = OUTCOME[d.outcome as Outcome] ?? OUTCOME.bilgi;
-  const leadTip = !d.phone ? 'Telefon yok' : !bridge ? 'Site talep köprüsü ayarlı değil' : d.lead ? 'Talep zaten oluşturuldu' : 'Bu sohbetten Müşteri Talepleri\'ne talep aç';
+  const leadTip = d.lead ? (d.lead.by_site ? 'Talep oluştu: müşteri sitedeki formu doldurdu (ikinci talep açılmaz)' : 'Talep zaten oluşturuldu') : !d.phone ? 'Telefon yok' : !bridge ? 'Site talep köprüsü ayarlı değil' : 'Bu sohbetten Müşteri Talepleri\'ne talep aç';
   return (
     <div className="sc-detail">
       <div className="sc-dhead">
@@ -108,7 +115,9 @@ function Detail({ id, canDelete, canReply, bridge, onChanged, onDeleted, onClose
           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
             <b>{d.contact_name ?? 'Anonim ziyaretçi'}</b>
             <span className={`sc-out ${cls}`}>{label}</span>
-            {d.lead && <span className="badge info" title={LEAD_STATUS[d.lead.status] ?? ''}>{d.lead.ref ? `Talep ${d.lead.ref}` : 'Talep'} · {STAGE[d.lead.stage] ?? d.lead.stage}{d.lead.assignee ? ` · ${d.lead.assignee}` : ''}</span>}
+            <PlisaChip x={d} />
+            {d.lead && <span className="badge info" title={d.lead.by_site ? 'Müşteri sitedeki Plisa talep formunu doldurdu; talep sitede açıldı' : LEAD_STATUS[d.lead.status] ?? ''}>{leadText(d.lead)}</span>}
+            {d.quote_no && <span className="badge" title="Plisa teklif numarası">Teklif {d.quote_no}</span>}
           </div>
           <div className="faint" style={{ fontSize: 12.5 }}>
             {fmtDate(d.created_at)} · {d.msg_count} mesaj · YZ {usd(d.cost_usd)}
@@ -123,7 +132,7 @@ function Detail({ id, canDelete, canReply, bridge, onChanged, onDeleted, onClose
       </div>
       <div className="sc-actions">
         <span title={leadTip}>
-          <Btn className="btn sm sc-navy" loading={busy === 'lead'} disabled={!canReply || !d.phone || !bridge || !!d.lead} onClick={makeLead}>Talep oluştur</Btn>
+          <Btn className="btn sm sc-navy" loading={busy === 'lead'} disabled={!canReply || !d.phone || !bridge || !!d.lead} onClick={makeLead}>{d.lead ? 'Talep oluştu' : 'Talep oluştur'}</Btn>
         </span>
         {d.phone && <a className="btn sm" href={`https://wa.me/${d.phone}`} target="_blank" rel="noreferrer" title="WhatsApp'ı siz açar, mesajı siz yazarsınız">WhatsApp'ta aç</a>}
         {d.phone && <a className="btn sm" href={`tel:+${d.phone}`}>Ara</a>}
@@ -134,7 +143,7 @@ function Detail({ id, canDelete, canReply, bridge, onChanged, onDeleted, onClose
       <div className="sc-thread">
         {d.messages.map((m: any, i: number) => (
           <div key={i} className={`sc-bubble ${m.role === 'user' ? 'me' : 'bot'}`}>
-            <span className="sc-who">{m.role === 'user' ? 'Ziyaretçi' : 'Bot'}{m.at ? ` · ${fmtDate(m.at)}` : ''}</span>
+            <span className="sc-who">{m.role === 'user' ? 'Ziyaretçi' : d.source === 'plisa_v2' ? 'Plisa' : 'Bot'}{m.at ? ` · ${fmtDate(m.at)}` : ''}</span>
             <div>{m.text}</div>
           </div>
         ))}
@@ -149,6 +158,7 @@ export function SiteChatInbox({ canDelete, canReply }: { canDelete: boolean; can
   const [period, setPeriod] = useState('7d');
   const [filter, setFilter] = useState('all');
   const [page, setPage] = useState('all');
+  const [source, setSource] = useState('all');
   const [qText, setQText] = useState('');
   const qd = useDebounced(qText.trim());
   const [data, setData] = useState<any>(null);
@@ -163,7 +173,7 @@ export function SiteChatInbox({ canDelete, canReply }: { canDelete: boolean; can
     setLoading(true);
     setErr(null);
     try {
-      const qs = new URLSearchParams({ period, filter, page, q: qd, offset: String(offset), limit: '20' });
+      const qs = new URLSearchParams({ period, filter, page, source, q: qd, offset: String(offset), limit: '20' });
       const r = await api<any>(`/api/ws/site-chat/sessions?${qs}`);
       if (n !== reqNo.current) return;
       setData(r);
@@ -174,7 +184,7 @@ export function SiteChatInbox({ canDelete, canReply }: { canDelete: boolean; can
     } finally {
       if (n === reqNo.current) setLoading(false);
     }
-  }, [period, filter, page, qd, wide]);
+  }, [period, filter, page, source, qd, wide]);
   useEffect(() => { fetchPage(0); }, [fetchPage]);
 
   const patch = (id: string, p: any) => {
@@ -220,12 +230,15 @@ export function SiteChatInbox({ canDelete, canReply }: { canDelete: boolean; can
           <select value={page} onChange={(e) => setPage(e.target.value)} aria-label="Sayfa">
             {PAGES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
+          <select value={source} onChange={(e) => setSource(e.target.value)} aria-label="Bot">
+            {SOURCES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
           {!!s?.unread && <button type="button" className="btn sm" onClick={readAll}>Tümünü okundu say</button>}
         </div>
       </div>
       {err ? <ErrorBox error={err} retry={() => fetchPage(0)} /> : !data ? <Loading /> : data.total === 0 && items.length === 0 ? (
-        <Empty title={filter === 'all' && !qd && page === 'all' ? 'Bu dönemde sohbet yok' : 'Bu filtreye uyan sohbet yok'}>
-          {filter === 'all' && !qd && page === 'all' ? 'Dönemi genişletin ya da kodu sitenize eklediğinizden emin olun.' : 'Filtreyi ya da aramayı değiştirin.'}
+        <Empty title={filter === 'all' && !qd && page === 'all' && source === 'all' ? 'Bu dönemde sohbet yok' : 'Bu filtreye uyan sohbet yok'}>
+          {filter === 'all' && !qd && page === 'all' && source === 'all' ? 'Dönemi genişletin ya da kodu sitenize eklediğinizden emin olun.' : 'Filtreyi ya da aramayı değiştirin.'}
         </Empty>
       ) : (
         <div className={`sc-split${wide ? '' : ' one'}`}>

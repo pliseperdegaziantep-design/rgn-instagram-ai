@@ -87,6 +87,8 @@ export async function sweepSiteLeads(cfg = siteLeadConfig()) {
       WHERE c.workspace_id=$1 AND c.channel = ANY($2) AND ct.phone IS NOT NULL AND ct.phone <> ''
         AND c.created_at >= greatest(coalesce($3::timestamptz, now()), now() - interval '7 days')
         AND NOT EXISTS (SELECT 1 FROM site_leads s WHERE s.conversation_id=c.id)
+        -- Plisa V2 (site içi sohbet) talepleri sitede zaten açıldı: geri gönderilmez (plisasync.ts).
+        AND NOT EXISTS (SELECT 1 FROM messages pm WHERE pm.conversation_id=c.id AND pm.provider_message_id LIKE 'plisa_v2:%')
       ORDER BY c.created_at LIMIT 50`,
     [cfg.workspaceId, channels, since?.applied_at ?? null],
   );
