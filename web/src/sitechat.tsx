@@ -1,17 +1,16 @@
 // Web sitesi satış botu: ayarlar, sitene eklenecek kod, canlı önizleme, sohbet geçmişi
 import React, { useEffect, useState } from 'react';
-import { api, useApi, useToast, fmtDate } from './lib';
+import { api, useApi, useToast } from './lib';
 import { useApp } from './main';
-import { PageHead, Loading, ErrorBox, Field, Btn, Empty } from './ui';
+import { PageHead, Loading, ErrorBox, Field, Btn } from './ui';
+import { SiteChatInbox } from './sitechatinbox';
 
 export function SiteChat() {
   const { can } = useApp();
   const toast = useToast();
   const w = useApi<any>('/api/ws/site-chat');
-  const s = useApi<any>('/api/ws/site-chat/sessions');
   const [f, setF] = useState<any>(null);
   const [saving, setSaving] = useState(false);
-  const [open, setOpen] = useState<string | null>(null);
   useEffect(() => {
     if (w.data) setF({ ...w.data, originsText: (w.data.allowed_origins ?? []).filter((o: string) => !o.includes('://www.')).map((o: string) => o.replace(/^https?:\/\//, '')).join(', '), whatsapp: w.data.whatsapp ?? '', privacy_url: w.data.privacy_url ?? '', logo_url: w.data.logo_url ?? '' });
   }, [w.data]);
@@ -46,19 +45,11 @@ export function SiteChat() {
     document.body.appendChild(sc);
     toast('Önizleme sağ altta açıldı (bu sohbetler de kaydedilir).');
   };
-  const st = s.data?.stats;
   return (
     <>
       <PageHead title="Site satış botu" desc="Web sitenizdeki ziyaretçilere yalnızca doğrulanmış bilgiler ve marka hafızasıyla yanıt verir; satın alma sinyalinde onaylı iletişim formu açar ve talebi gelen kutusuna düşürür. Ön ödeme istemez, fiyat uydurmaz.">
         {w.data.enabled && <button className="btn" onClick={preview}>Canlı önizleme</button>}
       </PageHead>
-      {st && (
-        <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(140px,1fr))', marginBottom: 14 }}>
-          {[['Sohbet (30 gün)', st.sessions], ['Mesaj', st.messages], ['Bırakılan iletişim', st.leads], ['Ustaya devir', st.handoffs], ['YZ maliyeti', '$' + Number(st.cost).toFixed(2)]].map(([l, v]) => (
-            <div key={l as string} className="card"><div className="faint">{l}</div><b style={{ fontSize: 22 }}>{v}</b></div>
-          ))}
-        </div>
-      )}
       <div className="grid split even">
         <div className="card stack">
           <b>Ayarlar</b>
@@ -91,50 +82,7 @@ export function SiteChat() {
           <p className="faint" style={{ margin: 0 }}>Bot yanıtlarını Marka hafızası › Doğrulanmış bilgiler ve kaynaklardan alır. Bir fiyat ya da koşul değişince oradan güncelleyin; bot hemen yeni bilgiyle konuşur.</p>
         </div>
       </div>
-      <h3 style={{ marginTop: 20 }}>Son sohbetler</h3>
-      {s.loading && !s.data ? <Loading /> : s.error ? <ErrorBox error={s.error} retry={s.reload} /> : s.data.sessions.length === 0 ? (
-        <Empty title="Henüz sohbet yok">Kodu sitenize ekledikten sonra ziyaretçi sohbetleri burada görünür.</Empty>
-      ) : (
-        <div className="stack">
-          {s.data.sessions.map((x: any) => (
-            <div key={x.id} className="card">
-              <div className="row" style={{ justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', cursor: 'pointer' }} onClick={() => setOpen(open === x.id ? null : x.id)}>
-                <div>
-                  <b>{x.contact_name ?? 'Anonim ziyaretçi'}</b>{' '}
-                  {x.contact_id && <span className="badge ok">İletişim bıraktı</span>}{' '}
-                  {x.handoff && <span className="badge">Ustaya devir</span>}{' '}
-                  {x.is_mock && <span className="badge">TEST</span>}
-                  <div className="faint">{fmtDate(x.updated_at)} · {x.msg_count} mesaj · ${Number(x.cost_usd).toFixed(3)}{x.page_url ? ` · ${x.page_url.replace(/^https?:\/\//, '').slice(0, 60)}` : ''}</div>
-                </div>
-                <div className="row" style={{ gap: 6 }}>
-                  {x.contact_phone && (() => {
-                    const d = String(x.contact_phone).replace(/\D/g, '');
-                    const intl = d.startsWith('90') ? d : d.startsWith('0') ? '9' + d : '90' + d;
-                    return (<>
-                      <b style={{ alignSelf: 'center' }}>{x.contact_phone}</b>
-                      <a className="btn sm primary" href={`tel:+${intl}`} onClick={(e) => e.stopPropagation()}>📞 Ara</a>
-                      <a className="btn sm" href={`https://wa.me/${intl}`} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>WhatsApp'tan yaz</a>
-                    </>);
-                  })()}
-                  {x.conversation_id && <a className="btn sm" href={`#/gelen/${x.conversation_id}`} onClick={(e) => e.stopPropagation()}>Gelen kutusunda aç</a>}
-                  <span className="faint">{open === x.id ? '▲' : '▼'}</span>
-                </div>
-              </div>
-              {open === x.id && (
-                <div className="stack" style={{ marginTop: 10 }}>
-                  {x.messages.map((m: any, i: number) => (
-                    <div key={i} style={{ alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start', maxWidth: '80%', background: m.role === 'user' ? 'var(--accent-soft, #1f6feb22)' : 'var(--bg2, #8881)', padding: '6px 10px', borderRadius: 10, whiteSpace: 'pre-wrap' }}>
-                      <span className="faint" style={{ fontSize: 11 }}>{m.role === 'user' ? 'Ziyaretçi' : 'Bot'}</span>
-                      <div>{m.text}</div>
-                    </div>
-                  ))}
-                  {editable && <div><button className="btn sm" onClick={async () => { if (!confirm('Bu sohbet kalıcı olarak silinsin mi?')) return; await api(`/api/ws/site-chat/sessions/${x.id}`, { method: 'DELETE' }); s.reload(); }}>Sohbeti sil</button></div>}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
+      <SiteChatInbox canDelete={editable} canReply={can('inbox.reply')} />
     </>
   );
 }

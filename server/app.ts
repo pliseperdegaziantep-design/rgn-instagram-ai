@@ -13,6 +13,7 @@ import { q, one, tx } from './db.js';
 import { config } from './config.js';
 import { registerSalesBot } from './salesbot.js';
 import { registerSiteLeads } from './sitelead.js';
+import { registerSiteChatInbox } from './sitechatinbox.js';
 import { hashPassword, verifyPassword, createSession, getSession, destroySession, createPasswordReset, consumePasswordReset, sha256, dummyHash } from './auth.js';
 import { can, Role, permissionsFor, ROLE_LABELS } from './authz.js';
 import { HttpError, bad, forbidden, notFound, COOKIE, Ctx, auth, wsAuth, idParam } from './http.js';
@@ -764,6 +765,7 @@ export async function buildApp(opts: { logger?: boolean; serveWeb?: boolean } = 
   await registerModules(app);
   await registerSalesBot(app);
   await registerSiteLeads(app);
+  await registerSiteChatInbox(app);
 
   // ---------- arayüz ----------
   const webDir = path.resolve('dist/web');

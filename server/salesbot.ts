@@ -661,20 +661,7 @@ export async function registerSalesBot(app: FastifyInstance) {
     );
     return view(w);
   });
-  app.get('/api/ws/site-chat/sessions', async (req) => {
-    const ctx = await wsAuth(req, 'inbox.read');
-    const stats = await one<any>(
-      `SELECT count(*)::int sessions, coalesce(sum(msg_count),0)::int messages, count(contact_id)::int leads, count(*) FILTER (WHERE handoff)::int handoffs, coalesce(sum(cost_usd),0) cost
-         FROM chat_sessions WHERE workspace_id=$1 AND created_at > now() - interval '30 days'`,
-      [ctx.workspaceId],
-    );
-    const rows = await q<any>(
-      `SELECT s.id, s.page_url, s.msg_count, s.handoff, s.contact_id, s.conversation_id, s.cost_usd, s.is_mock, s.created_at, s.updated_at, s.messages, c.name contact_name, c.phone contact_phone
-         FROM chat_sessions s LEFT JOIN contacts c ON c.id=s.contact_id WHERE s.workspace_id=$1 ORDER BY s.updated_at DESC LIMIT 50`,
-      [ctx.workspaceId],
-    );
-    return { stats, sessions: rows };
-  });
+  // Sohbet listesi / ayrıntı / okundu / talep: sitechatinbox.ts
   app.post('/api/ws/site-chat/rotate-key', async (req) => {
     const ctx = await wsAuth(req, 'integrations.manage');
     const w = await one<any>(`UPDATE chat_widgets SET public_key=$2, updated_at=now() WHERE workspace_id=$1 RETURNING *`, [ctx.workspaceId, crypto.randomBytes(18).toString('base64url')]);
