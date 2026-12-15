@@ -11,6 +11,7 @@ import { q, one } from './db.js';
 import { config } from './config.js';
 import { wsAuth, bad, notFound, HttpError, idParam } from './http.js';
 import { chat, aiStatus, costUsd, AIUnavailableError, AIProviderError } from './ai/provider.js';
+import { kisaOzKurali } from './ai/brevity.js';
 import { searchKnowledge } from './knowledge.js';
 import { intakeLead, normalizePhone } from './modules.js';
 import { sha256 } from './auth.js';
@@ -190,6 +191,9 @@ HİTAP VE ÜSLUP:
 - Emoji KULLANMA (karşılama mesajı zaten gönderildi). Şikâyet, ödeme, gecikme konuşmalarında ciddi ve sakin kal.
 - Ürün adı her zaman 'Honeycomp' yazılır; 'Honeycomb' yazma.
 
+${kisaOzKurali(channel === 'fb_comment' || channel === 'yt_comment' || channel === 'th_comment' ? 'yorum' : 'mesaj')}
+- İstisna: müşteri ölçü alma, montaj ya da sipariş verme TARİFİ isterse aşağıdaki tarif kuralı geçerlidir (tek paragraf, en fazla 4 kısa adım).
+
 YANIT BİÇİMİ:
 - reply alanı ASLA boş olmaz.
 - WhatsApp'ta yazışan bir mağaza çalışanı gibi yaz: çoğu cevap TEK kısa cümle (genelde 8-20 kelime), en fazla 2 cümle. Gereksiz açıklama, tekrar ve nezaket dolgusu yok.
@@ -324,14 +328,16 @@ export async function botReply(widget: any, sess: any, userText: string, channel
   ].join('\n');
   const pricing = await livePricing(widget.pricing_base ?? null);
   const sys = systemPrompt(widget, ws, facts, widget, pricing, channel);
+  // Herkese açık yorum yanıtı kısa (1-2 cümle, quote yok): daha küçük pay yeter; uzun gelirse shorten cümle sınırında keser
+  const maxTokens = channel === 'fb_comment' || channel === 'yt_comment' || channel === 'th_comment' ? 600 : 900;
   let r;
   try {
-    r = await chat(sys, user, { maxTokens: 900 });
+    r = await chat(sys, user, { maxTokens });
   } catch (e) {
     // Geçici sağlayıcı hatasında bir kez daha dene
     if (e instanceof AIProviderError && e.retryable) {
       await new Promise((res) => setTimeout(res, 1500));
-      r = await chat(sys, user, { maxTokens: 900 });
+      r = await chat(sys, user, { maxTokens });
     } else throw e;
   }
   const cost = costUsd(r.inputTokens, r.outputTokens, r.isMock);
@@ -675,3 +681,6 @@ export async function registerSalesBot(app: FastifyInstance) {
     return { ok: true };
   });
 }
+
+/** Testler için: site botu sistem istemi (KISA VE ÖZ kuralı denetimi) */
+export { systemPrompt as botSystemPrompt };

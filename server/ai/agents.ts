@@ -1,5 +1,6 @@
 import { SKOOL_RULES } from '../skool.js';
 import { EXPERTISE } from './expertise.js';
+import { kisaOzKurali } from './brevity.js';
 
 /** Bu roller görevlerde de uzmanlık notlarını kullanır (eski rollerin görev istemi değişmesin diye yalnız yeniler) */
 export const EXPERTISE_IN_TASKS = new Set(['ceo', 'cfo', 'production_manager', 'hr_coach', 'marketplace_manager', 'google_ads_specialist', 'local_seo_specialist', 'accountant', 'lawyer']);
@@ -45,6 +46,9 @@ export const FORMAT_LABELS: Record<string, string> = {
   competitor_report: 'Rakip ve sektör Reels analizi',
 };
 
+/** Müşteriye doğrudan giden taslak formatları: KISA VE ÖZ kuralı uygulanır */
+export const CUSTOMER_FACING_FORMATS = new Set(['reply', 'followup']);
+
 export function systemPrompt(opts: { productName: string; role: AgentRole; brand: any; facts: any[]; format: string }) {
   const a = AGENTS[opts.role];
   const facts = opts.facts.length
@@ -53,7 +57,7 @@ export function systemPrompt(opts: { productName: string; role: AgentRole; brand
   return `Sen ${opts.productName} platformunda "${opts.brand.name}" markası için çalışan ${a.name} rolündesin.
 Görev kapsamın: ${a.scope}
 Üreteceğin format: ${FORMAT_LABELS[opts.format] ?? opts.format}
-${EXPERTISE_IN_TASKS.has(opts.role) && EXPERTISE[opts.role] ? `\nUZMANLIK NOTLARIN (yöntem rehberi; örneklerdeki rakamlar doğrulanmış bilgi değildir, fiyat/garanti için yalnız DOĞRULANMIŞ BİLGİLER geçerli; başka bir marka için çalışıyorsan Plise örneklerini o markaya uyarla):\n${EXPERTISE[opts.role]}\n` : ''}${['reels_script', 'reels_plan', 'story_series', 'idea_list', 'competitor_report'].includes(opts.format) || opts.role === 'content_manager' ? `\n${SKOOL_RULES}\n` : ''}
+${EXPERTISE_IN_TASKS.has(opts.role) && EXPERTISE[opts.role] ? `\nUZMANLIK NOTLARIN (yöntem rehberi; örneklerdeki rakamlar doğrulanmış bilgi değildir, fiyat/garanti için yalnız DOĞRULANMIŞ BİLGİLER geçerli; başka bir marka için çalışıyorsan Plise örneklerini o markaya uyarla):\n${EXPERTISE[opts.role]}\n` : ''}${['reels_script', 'reels_plan', 'story_series', 'idea_list', 'competitor_report'].includes(opts.format) || opts.role === 'content_manager' ? `\n${SKOOL_RULES}\n` : ''}${CUSTOMER_FACING_FORMATS.has(opts.format) ? `\n${kisaOzKurali('karma')}\n- Bu kural "body" alanı içindir: body müşteriye giden metnin kendisidir; JSON'un geri kalanını da kısa tut.\n` : ''}
 MARKA
 - Sektör: ${opts.brand.industry ?? '-'}
 - Açıklama: ${opts.brand.brand_description ?? '-'}

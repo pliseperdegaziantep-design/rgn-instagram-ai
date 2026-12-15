@@ -4,12 +4,13 @@ import { q, one, tx } from '../db.js';
 import { config } from '../config.js';
 import { searchKnowledge } from '../knowledge.js';
 import { chat, costUsd, AIUnavailableError, AIProviderError, aiStatus } from './provider.js';
-import { systemPrompt, userPrompt, AgentRole, AGENTS, coordinatorPrompt, reelsPlanPrompt } from './agents.js';
+import { systemPrompt, userPrompt, AgentRole, AGENTS, coordinatorPrompt, reelsPlanPrompt, CUSTOMER_FACING_FORMATS } from './agents.js';
 import { growthContext, HOOK_TYPES } from '../growth.js';
 import { enqueue } from '../jobs.js';
 import { computeReport } from '../reports.js';
 import { NonRetryableError } from '../jobs.js';
 import { getProductName } from '../settings.js';
+import { REPLY_MAX_TOKENS } from './brevity.js';
 
 const OutputSchema = z.object({
   title: z.string().min(1).max(300),
@@ -150,7 +151,7 @@ export async function runTask(taskId: string) {
     if (cur?.status === 'cancelled') return;
     let r;
     try {
-      r = await chat(sys, steps === 1 ? usr : usr + `\n\nÖNCEKİ CEVABIN GEÇERSİZDİ (${lastErr}). Yalnızca istenen JSON nesnesini döndür.`, { maxTokens: steps === 1 ? undefined : Math.round(config.ai.maxOutputTokens * 1.5) });
+      r = await chat(sys, steps === 1 ? usr : usr + `\n\nÖNCEKİ CEVABIN GEÇERSİZDİ (${lastErr}). Yalnızca istenen JSON nesnesini döndür.`, { maxTokens: steps === 1 ? (CUSTOMER_FACING_FORMATS.has(task.input.format) ? REPLY_MAX_TOKENS : undefined) : Math.round(config.ai.maxOutputTokens * 1.5) });
     } catch (e: any) {
       const msg = e instanceof AIUnavailableError || e instanceof AIProviderError ? e.message : 'Beklenmeyen yapay zekâ hatası';
       await q(`UPDATE tasks SET status=$3, stage='Hata', error=$2, finished_at=now(), steps=$4 WHERE id=$1`, [taskId, msg, e?.retryable ? 'queued' : 'failed', steps]);
