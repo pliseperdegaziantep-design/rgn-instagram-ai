@@ -292,7 +292,8 @@ const ReelsPlanSchema = z.object({
 async function runReelsPlan(task: any, brand: any, facts: any[], chunks: any[], sources: any[], t0: number) {
   const count = Math.min(14, Math.max(1, Number(task.input.count ?? 5)));
   const start = task.input.start_date && /^\d{4}-\d{2}-\d{2}$/.test(task.input.start_date) ? task.input.start_date : new Date(Date.now() + 27 * 3600 * 1000).toISOString().slice(0, 10);
-  const sys = reelsPlanPrompt({ productName: await getProductName(), brand, facts, count, startDate: start });
+  const hookLibrary = await import('../hooklib.js').then((m) => m.hookLibraryPrompt(task.workspace_id)).catch(() => '');
+  const sys = reelsPlanPrompt({ productName: await getProductName(), brand, facts, count, startDate: start, hookLibrary });
   const usr = userPrompt(task.goal, task.input, chunks);
   let plan: z.infer<typeof ReelsPlanSchema> | null = null;
   let err = '';

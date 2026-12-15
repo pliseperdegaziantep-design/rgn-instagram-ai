@@ -14,6 +14,8 @@ import { chat, costUsd } from './ai/provider.js';
 import { zonedToUtc } from './time.js';
 import { CAPTION_MARK } from './caption.js';
 import { reelsStats } from './growth.js';
+import { activeHooks, hookLibraryPrompt, scoreHooks, rewriteWeak, normDopamin, markUsed, typeLabel, type ScoredHook } from './hooklib.js';
+import { monthlyBudgetOk } from './salesbot.js';
 
 const SYS = `Sen perakende plise perde markası için çalışan kıdemli bir kısa video (Reels/TikTok/Shorts) içerik stratejistisin.
 Görev: hesabın GERÇEK video istatistiklerine ve marka hafızasına dayanarak çekilecek video önerileri hazırlamak.
@@ -30,11 +32,14 @@ Kesin kurallar:
 - caption: paylaşılacak açıklama; ana anahtar kelimeyle başlar (cam balkon perdesi / plise perde / delmeden perde), yorum sorusu içerir, en fazla 2 emoji, sonunda 3-5 hashtag.
 - score: 1-100 arası, tutma ihtimali (kanıtın gücüne göre).
 - flow içinde edit notları da olsun: boşluksuz tempo, en geç 10 sn'de bir görüntü/açı değişimi, kelime kelime altyazı.
+- "hooks": KANCA KÜTÜPHANESİ'nden FARKLI türde 3 alternatif kanca (konuya uyarlanmış), her biri 5×20 kanca puanıyla ("puan"). En güçlüsü ilk sırada. 60 altı kancayı teslim etmeden yeniden yaz.
+- "dopamin": senaryo iskeleti — risk → tek büyük soru → ters köşe (A beklerken B göster) → bir sonraki döngüyü açan yeni kanca. flow bu sırayı izler.
+- Ürün görünen her plan GERÇEK çekimdir; yapay zekâ ile üretilmiş reklam videosu önerme.
 
 ${SKOOL_RULES}
 
 Yanıtı YALNIZCA JSON dizi olarak ver:
-[{"kind":"kanitli|deney","topic":"","hook_a":"","hook_b":"","box_a":"","box_b":"","flow":"adım adım konuşma ve çekim akışı","why":"neden tutar (1-2 cümle)","evidence":"","test_variable":"","format":"konuşan kafa / elde ürün / önce-sonra / kronometre ...","duration_s":20,"question":"yorum sorusu","caption":"","score":80}]`;
+[{"kind":"kanitli|deney","topic":"","hooks":[{"type":"merak|sonuc|problem|beklenti_kirma|hikaye_otorite|meydan_okuma|sayi","text":"","library_id":"","puan":{"netlik":0,"duygu":0,"kirilma":0,"onem":0,"vaat":0}}],"dopamin":{"risk":"","soru":"","ters_kose":"","yeni_kanca":""},"hook_a":"","hook_b":"","box_a":"","box_b":"","flow":"adım adım konuşma ve çekim akışı","why":"neden tutar (1-2 cümle)","evidence":"","test_variable":"","format":"konuşan kafa / elde ürün / önce-sonra / kronometre ...","duration_s":20,"question":"yorum sorusu","caption":"","score":80}]`;
 
 function parse(t: string): any[] | null {
   const s = t.indexOf('[');
@@ -66,11 +71,14 @@ async function generate(ws: string, runId: string, count: number, note?: string 
   const cal = await q<any>(`SELECT title FROM content_items WHERE workspace_id=$1 AND scheduled_at > now() - interval '3 days' AND format <> 'reply' ORDER BY scheduled_at LIMIT 40`, [ws]);
   const recent = await q<any>(`SELECT topic FROM content_ideas WHERE workspace_id=$1 AND created_at > now() - interval '14 days' LIMIT 60`, [ws]);
   const capNote = await one<any>(`SELECT caption_note FROM autopost_settings WHERE workspace_id=$1`, [ws]).catch(() => null);
+  const lib = await activeHooks(ws).catch(() => [] as any[]);
+  const libText = await hookLibraryPrompt(ws).catch(() => '');
   const user = [
     `Marka: ${w?.name ?? ''}`,
     capNote?.caption_note ? `MARKA KURALLARI:\n${capNote.caption_note}` : '',
     `Son 90 gün medyan izlenme: ${med?.m ? Math.round(med.m) : '?'}`,
     lesson,
+    libText,
     reels.length
       ? `EN ÇOK İZLENEN REELS (RGN AI verisi):\n${reels.map((r, i) => `${i + 1}. ${String(r.posted_at ?? '').slice(0, 10)} · ${fmtN(r.views)} izlenme · ort. izlenme ${r.avg_watch_time_s ?? '?'} sn · geçme %${r.skip_rate ?? '?'} · ${r.shares ?? 0} paylaşım · ${r.saved ?? 0} kaydetme · kanca: ${String(r.ai_tags?.hook_text ?? '').slice(0, 60)} · konu: ${String(r.ai_tags?.topic ?? '').slice(0, 50)}`).join('\n')}`
       : '',
@@ -102,16 +110,20 @@ async function generate(ws: string, runId: string, count: number, note?: string 
   }
   if (!arr?.length) throw new Error('Yapay zekâ önerileri okunamadı: ' + last);
   const bad = /\d[\d.,]*\s*(TL|₺)|honeycomb/i;
+  const keep = arr.slice(0, count).filter((x) => !bad.test(JSON.stringify(x)));
+  // Her öneriye kütüphaneden 3 alternatif kanca: 5×20 puan, 60 altı yeniden yazılır (tek toplu çağrı, sonra kütüphane yedeği)
+  const cards = keep.map((x) => ({ topic: String(x.topic ?? ''), hooks: scoreHooks(x.hooks, lib, `${x.topic ?? ''} ${x.flow ?? ''}`, [x.hook_a, x.hook_b].filter(Boolean)) as ScoredHook[] }));
+  await rewriteWeak(ws, cards, lib, { ai: await monthlyBudgetOk(ws).catch(() => false) });
   let n = 0;
-  for (const x of arr.slice(0, count)) {
-    const all = JSON.stringify(x);
-    if (bad.test(all)) continue;
+  for (const [i, x] of keep.entries()) {
+    const hooks = cards[i].hooks;
     const s = (v: any, m: number) => (v == null ? null : String(v).trim().slice(0, m));
     await q(
-      `INSERT INTO content_ideas(workspace_id,run_id,kind,topic,hook_a,hook_b,box_a,box_b,flow,why,evidence,test_variable,format,duration_s,question,caption,score)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
-      [ws, runId, x.kind === 'deney' ? 'deney' : 'kanitli', s(x.topic, 200) || 'Video önerisi', s(x.hook_a, 400), s(x.hook_b, 400), s(x.box_a, 80), s(x.box_b, 80), s(x.flow, 3000), s(x.why, 600), s(x.evidence, 400), s(x.test_variable, 300), s(x.format, 120), Number.isFinite(+x.duration_s) ? Math.round(+x.duration_s) : null, s(x.question, 300), s(x.caption, 2200), Number.isFinite(+x.score) ? Math.max(1, Math.min(100, Math.round(+x.score))) : null],
+      `INSERT INTO content_ideas(workspace_id,run_id,kind,topic,hook_a,hook_b,box_a,box_b,flow,why,evidence,test_variable,format,duration_s,question,caption,score,hooks,dopamin)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+      [ws, runId, x.kind === 'deney' ? 'deney' : 'kanitli', s(x.topic, 200) || 'Video önerisi', s(hooks[0]?.text ?? x.hook_a, 400), s(hooks[1]?.text ?? x.hook_b, 400), s(x.box_a, 80), s(x.box_b, 80), s(x.flow, 3000), s(x.why, 600), s(x.evidence, 400), s(x.test_variable, 300), s(x.format, 120), Number.isFinite(+x.duration_s) ? Math.round(+x.duration_s) : null, s(x.question, 300), s(x.caption, 2200), Number.isFinite(+x.score) ? Math.max(1, Math.min(100, Math.round(+x.score))) : null, JSON.stringify(hooks), normDopamin(x.dopamin) ? JSON.stringify(normDopamin(x.dopamin)) : null],
     );
+    await markUsed(ws, hooks);
     n++;
   }
   return n;
@@ -127,16 +139,22 @@ registerJob('ideas_generate', async (p: { workspaceId: string; runId: string; co
   }
 });
 
-function scriptBody(i: any) {
+export const kindTitle = (k: string) => (k === 'deney' ? 'Deney' : k === 'sss' ? 'En çok sorulan' : 'Kanıtlı');
+export function scriptBody(i: any) {
+  const hooks: any[] = Array.isArray(i.hooks) ? i.hooks : [];
+  const d = i.dopamin && typeof i.dopamin === 'object' ? i.dopamin : null;
   const lines = [
     `🎬 ÇEKİM SENARYOSU (paylaşılmaz)`,
     ``,
-    `${i.kind === 'deney' ? 'DENEY' : 'KANITLI'} · ${i.topic}${i.format ? ' · ' + i.format : ''}${i.duration_s ? ' · ~' + i.duration_s + ' sn' : ''}`,
+    `${kindTitle(i.kind).toLocaleUpperCase('tr-TR')} · ${i.topic}${i.format ? ' · ' + i.format : ''}${i.duration_s ? ' · ~' + i.duration_s + ' sn' : ''}`,
+    i.faq?.question ? `MÜŞTERİ SORUSU: ${i.faq.question} (son 30 gün ${i.faq.count30}, 90 gün ${i.faq.count90} kez)` : '',
     i.evidence ? `KANIT: ${i.evidence}` : '',
     i.test_variable ? `TEST EDİLEN: ${i.test_variable}` : '',
     ``,
     `KANCA A: ${i.hook_a ?? ''}`,
     `KANCA B: ${i.hook_b ?? ''}`,
+    hooks.length ? `KANCA SEÇENEKLERİ (5×20 puan):\n${hooks.map((h, n) => `${n + 1}) ${h.text} — ${typeLabel(h.type)}, ${h.score}/100`).join('\n')}` : '',
+    d ? `DOPAMİN DÖNGÜSÜ:\n- Risk: ${d.risk}\n- Büyük soru: ${d.soru}\n- Ters köşe: ${d.ters_kose}\n- Yeni kanca: ${d.yeni_kanca}` : '',
     ``,
     `BAŞLIK KUTUSU A: ${i.box_a ?? ''}`,
     `BAŞLIK KUTUSU B: ${i.box_b ?? ''}`,
@@ -156,7 +174,7 @@ function scriptBody(i: any) {
 export async function registerIdeas(app: FastifyInstance) {
   app.get('/api/ws/ideas', async (req) => {
     const ctx = await wsAuth(req, 'content.read');
-    const run = await one<any>(`SELECT id,status,error,created_at,finished_at FROM content_idea_runs WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT 1`, [ctx.workspaceId]);
+    const run = await one<any>(`SELECT id,status,error,created_at,finished_at FROM content_idea_runs WHERE workspace_id=$1 AND note IS DISTINCT FROM 'sss' ORDER BY created_at DESC LIMIT 1`, [ctx.workspaceId]);
     const items = await q<any>(
       `SELECT i.*, c.scheduled_at FROM content_ideas i LEFT JOIN content_items c ON c.id=i.content_item_id
         WHERE i.workspace_id=$1 AND (i.status='new' OR (i.status='scheduled' AND i.created_at > now() - interval '14 days'))
@@ -183,7 +201,7 @@ export async function registerIdeas(app: FastifyInstance) {
     if (i.status === 'scheduled' && i.content_item_id) throw bad('Bu öneri zaten takvimde.');
     const at = zonedToUtc(b.local, b.timezone ?? ctx.timezone ?? 'Europe/Istanbul');
     if (new Date(at).getTime() < Date.now() - 60000) throw bad('Geçmiş bir tarih seçtiniz.');
-    const title = `${i.kind === 'deney' ? 'Deney' : 'Kanıtlı'} · ${i.topic}`.slice(0, 200);
+    const title = `${kindTitle(i.kind)} · ${i.topic}`.slice(0, 200);
     const c = await one<any>(
       `INSERT INTO content_items(workspace_id,title,format,channel,status,body,scheduled_at,created_by,auto_publish,goal) VALUES ($1,$2,'reels_script','instagram','approved',$3,$4,$5,true,$6) RETURNING id`,
       [ctx.workspaceId, title, scriptBody(i), at, ctx.userId, i.why ?? null],

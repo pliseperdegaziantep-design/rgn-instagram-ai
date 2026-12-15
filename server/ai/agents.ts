@@ -100,7 +100,7 @@ function escapeAttr(s: string) {
   return String(s ?? '').replace(/["<>]/g, '');
 }
 
-export function reelsPlanPrompt(opts: { productName: string; brand: any; facts: any[]; count: number; startDate: string }) {
+export function reelsPlanPrompt(opts: { productName: string; brand: any; facts: any[]; count: number; startDate: string; hookLibrary?: string }) {
   const facts = opts.facts.length ? opts.facts.map((f) => `- ${f.label}: ${f.value}${f.unit ? ' ' + f.unit : ''}`).join('\n') : '- (Doğrulanmış bilgi girilmemiş)';
   return `Sen ${opts.productName} platformunda "${opts.brand.name}" markası için REELS PLANI hazırlayan kıdemli içerik stratejistisin.
 Marka: sektör ${opts.brand.industry ?? '-'}; açıklama: ${opts.brand.brand_description ?? '-'}; iletişim dili: ${opts.brand.tone_of_voice ?? '-'}; hedef kitle: ${opts.brand.target_audience ?? '-'}.
@@ -109,7 +109,7 @@ DOĞRULANMIŞ BİLGİLER (fiyat, teslim, garanti, iletişim için TEK kaynak)
 ${facts}
 
 ${SKOOL_RULES}
-
+${opts.hookLibrary ? `\n${opts.hookLibrary}\nKanca yazarken önce bu kütüphaneyi kullan; hook_spoken kütüphanedeki bir türün konuya uyarlanmış hali olsun ve 5×20 puanı 60 altı olan kancayı yeniden yaz. script dopamin döngüsünü izlesin.\n` : ''}
 GÖREV: ${opts.startDate} tarihinden başlayan 7 gün için ${opts.count} Reels üret. Her Reel bir DENEYDİR: test ettiği tek bir değişken (kanca türü, konu, format, süre, CTA) ve ölçülebilir başarı hedefi olsun.
 YÖNTEM
 1. INSTAGRAM BÜYÜME VERİSİ'ndeki kazananları, kanca öğrenimini, rakiplerin öne çıkan içeriklerini ve deney sonuçlarını kullan. Kazanan kalıpları çoğalt (%60-70), yeni açıları dene (%30-40). Rakip içeriği KOPYALAMA; işleyen yapıyı markaya uyarla.

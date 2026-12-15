@@ -4,17 +4,21 @@ import React, { useMemo, useState } from 'react';
 import { api, useApi, usePoll, go, useToast, fmtDate } from './lib';
 import { useApp } from './main';
 import { PageHead, Loading, ErrorBox, Status } from './ui';
+import { HookLibrary, ScoreDot } from './hooklib';
 
 const TZ = 'Europe/Istanbul';
 const dayKey = (iso: string) => new Date(iso).toLocaleDateString('sv-SE', { timeZone: TZ });
 const dayLabel = (iso: string) => new Date(iso).toLocaleDateString('tr-TR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: TZ });
 const hm = (iso: string) => new Date(iso).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', timeZone: TZ });
+const KIND: Record<string, [string, string]> = { kanitli: ['Kanıtlı', 'k'], deney: ['Deney', 'd'], sss: ['En çok sorulan', 's'] };
+const TYPE_LABEL: Record<string, string> = { merak: 'Merak', sonuc: 'Sonuç', problem: 'Problem', beklenti_kirma: 'Ters köşe', hikaye_otorite: 'Hikâye', meydan_okuma: 'Meydan okuma', sayi: 'Sayı' };
 function kindOf(title: string) {
   if (/^Deney/i.test(title)) return 'deney';
+  if (/^En çok sorulan/i.test(title)) return 'sss';
   if (/^(Kanıtlı|Tutmuş)/i.test(title)) return 'kanitli';
   return 'diger';
 }
-const cleanTitle = (t: string) => t.replace(/^(Kanıtlı|Tutmuş|Deney)\s*·\s*(Hafta \d+\s*·\s*)?(\d+\s*·\s*)?/i, '');
+const cleanTitle = (t: string) => t.replace(/^(Kanıtlı|Tutmuş|Deney|En çok sorulan)\s*·\s*(Hafta \d+\s*·\s*)?(\d+\s*·\s*)?/i, '');
 
 function nextSlot(taken: Set<string>) {
   // Takvimde boş olan ilk gün, 19:00 (yarından başlayarak)
@@ -37,8 +41,14 @@ export function ContentStudio() {
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const [showOld, setShowOld] = useState(false);
+  const [filter, setFilter] = useState<'hepsi' | 'sss'>('hepsi');
+  const [showHooks, setShowHooks] = useState(false);
+  const [showFaq, setShowFaq] = useState(false);
+  const faq = useApi<any>(`/api/ws/ideas/faq`, []);
   const running = ideas.data?.run?.status === 'running';
-  usePoll(() => ideas.reload(), running, 5000);
+  const faqRunning = faq.data?.run?.status === 'running';
+  usePoll(() => ideas.reload(), running || faqRunning, 5000);
+  usePoll(() => faq.reload(), faqRunning, 5000);
 
   const now = Date.now();
   const items = list ?? [];
@@ -57,7 +67,9 @@ export function ContentStudio() {
   const week = upcoming.filter((c) => new Date(c.scheduled_at).getTime() < now + 7 * 864e5).length;
   const needVideo = upcoming.filter((c) => !c.has_media).length;
   const pub30 = items.filter((c) => c.status === 'published' && now - new Date(c.updated_at).getTime() < 30 * 864e5).length;
-  const newIdeas = (ideas.data?.items ?? []).filter((i: any) => i.status === 'new');
+  const allNew = (ideas.data?.items ?? []).filter((i: any) => i.status === 'new');
+  const sssCount = allNew.filter((i: any) => i.kind === 'sss').length;
+  const newIdeas = filter === 'sss' ? allNew.filter((i: any) => i.kind === 'sss') : allNew;
   const doneIdeas = (ideas.data?.items ?? []).filter((i: any) => i.status === 'scheduled');
 
   async function generate() {
@@ -75,6 +87,15 @@ export function ContentStudio() {
       await api(`/api/ws/ideas/${i.id}/schedule`, { method: 'POST', body: { local, timezone: TZ } });
       toast('Takvime alındı');
       await Promise.all([ideas.reload(), reload()]);
+    } catch (e: any) { toast(e.message, 'err'); } finally { setBusy(null); }
+  }
+  async function refreshFaq() {
+    setBusy('faq');
+    try {
+      await api('/api/ws/ideas/faq/refresh', { method: 'POST', body: {} });
+      toast('En çok sorulan sorular taranıyor');
+      setFilter('sss');
+      await faq.reload();
     } catch (e: any) { toast(e.message, 'err'); } finally { setBusy(null); }
   }
   async function dismiss(i: any) {
@@ -98,18 +119,25 @@ export function ContentStudio() {
         <div className="row between" style={{ flexWrap: 'wrap', gap: 8 }}>
           <div>
             <h2>Önerilen videolar</h2>
-            <p className="faint">Hesabının gerçek izlenme verisine ve marka hafızasına göre. <span className="st-pill k">Kanıtlı</span> tutmuş bir videonun geliştirilmiş tekrarı, <span className="st-pill d">Deney</span> tek bir şeyin test edildiği yeni deneme.</p>
+            <p className="faint">Hesabının gerçek izlenme verisine ve marka hafızasına göre. <span className="st-pill k">Kanıtlı</span> tutmuş bir videonun geliştirilmiş tekrarı, <span className="st-pill d">Deney</span> tek bir şeyin test edildiği yeni deneme, <span className="st-pill s">En çok sorulan</span> müşterilerin en sık sorduğu sorunun videoyla cevabı.</p>
+            <div className="hk-chips" style={{ marginTop: 6 }}>
+              <button className={`hk-chip ${filter === 'hepsi' ? 'on' : ''}`} onClick={() => setFilter('hepsi')}>Tümü ({allNew.length})</button>
+              <button className={`hk-chip ${filter === 'sss' ? 'on' : ''}`} onClick={() => setFilter('sss')}>En çok sorulan ({sssCount})</button>
+            </div>
           </div>
           {can('content.write') && (
             <div className="row" style={{ gap: 6 }}>
               <input className="input" style={{ minWidth: 220 }} placeholder="İsteğe bağlı not (ör. kış, kiracı, Honeycomp)" value={note} onChange={(e) => setNote(e.target.value)} />
+              <button className="btn sm" disabled={busy === 'faq' || faqRunning} onClick={refreshFaq} title="Son 30/90 günde en çok sorulan sorulardan (fiyat soruları hariç) öneri üretir. Haftada bir kendiliğinden yenilenir.">{faqRunning ? 'Sorular taranıyor…' : '↻ En çok sorulan · Yenile'}</button>
             </div>
           )}
         </div>
         {ideas.data?.run?.status === 'failed' && <div className="st-alert">Son öneri üretimi başarısız oldu: {ideas.data.run.error}</div>}
         {running && <div className="st-alert info">Öneriler hazırlanıyor… Reels verisi ve marka hafızası okunuyor, 1-2 dakika sürer.</div>}
+        {faqRunning && <div className="st-alert info">En çok sorulan sorular kümeleniyor ve öneri kartları hazırlanıyor…</div>}
+        {faq.data?.run?.status === 'failed' && <div className="st-alert">En çok sorulan taraması başarısız oldu: {faq.data.run.error}</div>}
         {ideas.loading && !ideas.data ? <Loading rows={3} /> : !newIdeas.length ? (
-          <div className="st-empty">Bekleyen öneri yok. <b>✦ Yeni öneri üret</b>'e basın; 10 video önerisi tablo olarak gelir.</div>
+          <div className="st-empty">{filter === 'sss' ? <>“En çok sorulan” öneri yok. <b>↻ En çok sorulan · Yenile</b>'ye basın; en az iki kez sorulmuş sorular kart olur.</> : <>Bekleyen öneri yok. <b>✦ Yeni öneri üret</b>'e basın; 10 video önerisi tablo olarak gelir.</>}</div>
         ) : (
           <div className="st-table-wrap">
             <table className="t st-table">
@@ -118,11 +146,12 @@ export function ContentStudio() {
                 {newIdeas.map((i: any) => (
                   <React.Fragment key={i.id}>
                     <tr className={`st-row ${i.kind}`}>
-                      <td><span className={`st-pill ${i.kind === 'deney' ? 'd' : 'k'}`}>{i.kind === 'deney' ? 'Deney' : 'Kanıtlı'}</span></td>
+                      <td><span className={`st-pill ${(KIND[i.kind] ?? KIND.kanitli)[1]}`}>{(KIND[i.kind] ?? KIND.kanitli)[0]}</span></td>
                       <td><span className="st-score" style={{ ['--p' as any]: `${i.score ?? 50}%` }}>{i.score ?? '–'}</span></td>
                       <td>
                         <div className="st-topic">{i.topic}</div>
-                        <div className="faint">“{i.hook_a}”</div>
+                        {i.kind === 'sss' && i.faq?.question && <div className="st-faq-q">Soru: “{i.faq.question}”</div>}
+                        <div className="faint">“{i.hook_a}”{Array.isArray(i.hooks) && i.hooks[0] ? <> <ScoreDot v={i.hooks[0].score} /></> : null}</div>
                         <button className="btn ghost sm" style={{ paddingLeft: 0 }} onClick={() => setOpen(open === i.id ? null : i.id)}>{open === i.id ? 'Detayı gizle ▲' : 'Senaryoyu gör ▼'}</button>
                       </td>
                       <td className="st-ev">{i.kind === 'deney' && i.test_variable ? <><b>Test:</b> {i.test_variable}<br /></> : null}{i.evidence}</td>
@@ -138,7 +167,23 @@ export function ContentStudio() {
                     {open === i.id && (
                       <tr className="st-detail"><td colSpan={6}>
                         <div className="st-grid">
-                          <div><h4>Kanca</h4><p><b>A:</b> {i.hook_a}</p><p><b>B:</b> {i.hook_b}</p></div>
+                          {Array.isArray(i.hooks) && i.hooks.length ? (
+                            <div className="wide"><h4>3 alternatif kanca (5×20 puan)</h4>
+                              {i.hooks.map((h: any, n: number) => (
+                                <div key={n} className="st-hook"><ScoreDot v={h.score} /><span className="st-hook-t">{TYPE_LABEL[h.type] ?? h.type}</span><span>{h.text}</span>{h.rewritten && <span className="faint" title="İlk yazılan kanca 60 altıydı">· yeniden yazıldı</span>}
+                                  {h.parts && <span className="faint st-hook-p">netlik {h.parts.netlik} · duygu {h.parts.duygu} · kırılma {h.parts.kirilma} · önem {h.parts.onem} · vaat {h.parts.vaat}</span>}
+                                </div>
+                              ))}
+                            </div>
+                          ) : <div><h4>Kanca</h4><p><b>A:</b> {i.hook_a}</p><p><b>B:</b> {i.hook_b}</p></div>}
+                          {i.dopamin && (
+                            <div className="wide"><h4>Dopamin döngüsü</h4>
+                              <ol className="st-dop"><li><b>Risk:</b> {i.dopamin.risk}</li><li><b>Büyük soru:</b> {i.dopamin.soru}</li><li><b>Ters köşe:</b> {i.dopamin.ters_kose}</li><li><b>Yeni kanca:</b> {i.dopamin.yeni_kanca}</li></ol>
+                            </div>
+                          )}
+                          {i.kind === 'sss' && i.faq && (
+                            <div className="wide"><h4>Müşteri sorusu</h4><p>“{i.faq.question}” — son 30 günde <b>{i.faq.count30}</b>, son 90 günde <b>{i.faq.count90}</b> kez soruldu.</p>{i.faq.samples?.length > 1 && <p className="faint">Benzer sorular: {i.faq.samples.slice(1).map((x: string) => `“${x}”`).join(' · ')}</p>}</div>
+                          )}
                           <div><h4>Sarı kutu</h4><p><span className="st-box">{i.box_a}</span></p><p><span className="st-box">{i.box_b}</span></p></div>
                           <div className="wide"><h4>Konuşma / akış</h4><p style={{ whiteSpace: 'pre-wrap' }}>{i.flow}</p></div>
                           <div><h4>Neden tutar</h4><p>{i.why}</p>{i.question && <p><b>Yorum sorusu:</b> {i.question}</p>}</div>
@@ -153,6 +198,27 @@ export function ContentStudio() {
           </div>
         )}
         {doneIdeas.length > 0 && <p className="faint" style={{ marginTop: 8 }}>Son 14 günde takvime alınan öneri: {doneIdeas.length}</p>}
+        <button className="btn ghost sm" style={{ paddingLeft: 0, marginTop: 6 }} onClick={() => setShowFaq(!showFaq)}>{showFaq ? '▲' : '▼'} En çok sorulan sorular ({faq.data?.clusters?.length ?? 0})</button>
+        {showFaq && (
+          !faq.data?.clusters?.length ? <div className="st-empty">Son 90 günde en az iki kez sorulmuş soru yok. Yorum, WhatsApp, DM ve site sohbeti soruları geldikçe burada toplanır (fiyat soruları alınmaz).</div> : (
+            <div className="st-table-wrap">
+              <table className="t st-table">
+                <thead><tr><th>Soru</th><th>Son 30 gün</th><th>Son 90 gün</th><th>Kanallar</th></tr></thead>
+                <tbody>
+                  {faq.data.clusters.map((c: any) => (
+                    <tr key={c.key}><td>{c.question}</td><td><b>{c.count30}</b></td><td>{c.count90}</td><td className="faint">{Object.entries(c.channel_labels ?? {}).map(([k, n]) => `${k} ${n}`).join(' · ')}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="faint" style={{ marginTop: 6 }}>Sıralama son {faq.data.window} güne göre. Fiyat sorusu olduğu için alınmayan: {faq.data.skippedPrice}.</p>
+            </div>
+          )
+        )}
+      </section>
+
+      <section className="card st-card">
+        <button className="btn ghost" style={{ paddingLeft: 0 }} onClick={() => setShowHooks(!showHooks)}>{showHooks ? '▲' : '▼'} Kanca Kütüphanesi</button>
+        {showHooks && <HookLibrary />}
       </section>
 
       <section className="card st-card">
@@ -251,7 +317,7 @@ function CalItem({ c, onChange }: { c: any; onChange: () => void }) {
       <span className="st-time">{hm(c.scheduled_at)}</span>
       <a className="st-it-title" href={`#/icerik/${c.id}`}>{cleanTitle(c.title)}<span className="faint" style={{ fontWeight: 400 }}> · senaryoyu aç →</span></a>
       <span className="st-tags">
-        <span className={`st-pill ${kd === 'deney' ? 'd' : kd === 'kanitli' ? 'k' : 'o'}`}>{kd === 'deney' ? 'Deney' : kd === 'kanitli' ? 'Kanıtlı' : 'İçerik'}</span>
+        <span className={`st-pill ${KIND[kd]?.[1] ?? 'o'}`}>{KIND[kd]?.[0] ?? 'İçerik'}</span>
         <span className={`st-pill ${c.has_media ? 'a' : 'wait'}`} title="TikTok, YouTube ve Threads'e RGN AI gönderir; Instagram'ı siz paylaşırsınız">{c.has_media ? 'Video ✓' : 'Video bekliyor'}</span>
         {c.has_seo && <span className="st-pill seo">SEO hazır</span>}
         {c.trial && c.trial_status && <span className={`st-pill ${TRIAL[c.trial_status]?.[1] ?? 'tr'}`} title={trialTip(c)}>{TRIAL[c.trial_status]?.[0] ?? 'Deneme'}</span>}

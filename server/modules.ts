@@ -31,6 +31,8 @@ import './growth.js';
 import { registerVideoHub } from './videohub.js';
 import { registerAutopost } from './autopost.js';
 import { registerIdeas } from './ideas.js';
+import { registerHookLibrary } from './hooklib.js';
+import { registerFaqIdeas } from './faqideas.js';
 import { registerSiteOrders } from './siteorders.js';
 import './youtube_comments.js';
 import './threads_comments.js';
@@ -166,6 +168,8 @@ export async function registerModules(app: FastifyInstance) {
   await registerVideoHub(app);
   await registerAutopost(app);
   await registerIdeas(app);
+  await registerHookLibrary(app);
+  await registerFaqIdeas(app);
   await registerKbStudio(app);
   await registerPlanned(app);
   await registerKarne(app);

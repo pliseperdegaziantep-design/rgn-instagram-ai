@@ -16,6 +16,7 @@ import { PlannedVideos } from './planned';
 import { Karne } from './karne';
 import { Autopost } from './autopost';
 import { SiteOrders } from './siteorders';
+import { Talepler } from './talepler';
 import { AuthPages } from './auth';
 import { Today } from './today';
 import { StaffChat } from './staffchat';
@@ -49,6 +50,7 @@ const MAIN: NavItem[] = [
 ];
 const MORE_ICON = 'M5 12h.01M12 12h.01M19 12h.01';
 const MORE: NavItem[] = [
+  { to: '/talepler', label: 'Müşteri talepleri', perm: 'inbox.read' },
   { to: '/site-bot', label: 'Site botu (Plisa)', perm: 'inbox.read' },
   { to: '/bildirimler', label: 'Bildirimler' },
   { to: '/pazaryeri', label: 'Pazaryeri siparişleri', perm: 'inbox.read' },
@@ -319,6 +321,7 @@ function App() {
   else if (p === '/karne') page = <Karne />;
   else if (p === '/otomatik') page = <Autopost />;
   else if (p === '/site-siparisleri') page = <SiteOrders />;
+  else if (p === '/talepler') page = <Talepler />;
   else if (p === '/raporlar') page = <Q.Reports />;
   else if (p === '/entegrasyonlar') page = <Q.Integrations />;
   else if (p === '/bildirimler') page = <Q.Notifications />;

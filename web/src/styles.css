@@ -554,3 +554,39 @@ html[data-nova] .nv-nav .nv-items a { font-size: 14px; padding: 8px 10px; }
 .studio .st-pill.seo { color: #0e7490; }
 .studio .st-pill.tr, .studio .st-pill.a, .sv-a, .sv-legend .sv-a, .badge.a-hook, .sv-re { color: #c2410c; }
 .pv-chip.bad { color: #b91c1c; }
+/* En çok sorulan + Kanca Kütüphanesi (15.12.2026) */
+.studio .st-pill.s { background: rgba(230,120,40,.14); color: #c9601a; }
+.studio .st-row.sss td:first-child { box-shadow: inset 4px 0 0 #e07a2c; }
+.studio .st-item.sss { border-left-color: #e07a2c; }
+.studio .st-faq-q { font-size: 12.5px; color: var(--text-2); margin-bottom: 2px; }
+.studio .st-hook { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+.studio .st-hook:last-child { border-bottom: 0; }
+.studio .st-hook-t { font-size: 11.5px; font-weight: 700; padding: 1px 8px; border-radius: 99px; background: var(--surface); border: 1px solid var(--line); }
+.studio .st-hook-p { flex-basis: 100%; font-size: 12px; padding-left: 38px; }
+.studio .st-dop { margin: 0; padding-left: 18px; display: grid; gap: 3px; }
+.hk-score { display: inline-grid; place-items: center; min-width: 30px; height: 22px; padding: 0 6px; border-radius: 99px; font-size: 12px; font-weight: 700; background: var(--surface-2); color: var(--text-2); }
+.hk-score.ok { background: var(--ok-soft); color: var(--ok); }
+.hk-score.low { background: var(--warn-soft); color: var(--warn); }
+.hk-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.hk-chip { border: 1px solid var(--line); background: var(--surface); color: var(--text-2); border-radius: 99px; padding: 3px 10px; font-size: 12.5px; cursor: pointer; }
+.hk-chip.on { background: var(--accent-soft); color: var(--accent); border-color: transparent; font-weight: 600; }
+.hk { margin-top: 8px; }
+.hk-group { margin-top: 14px; }
+.hk-ghead { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding-bottom: 6px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.hk-ghead .faint { font-size: 12.5px; }
+.hk-item { display: grid; grid-template-columns: 42px 1fr auto; gap: 10px; align-items: start; padding: 10px 4px; border-bottom: 1px solid var(--line); }
+.hk-item.off { opacity: .5; }
+.hk-ex { font-weight: 600; }
+.hk-tpl, .hk-rules { font-size: 12.5px; }
+.hk-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; align-items: center; }
+.hk-tag { font-size: 11.5px; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line); background: var(--surface); color: var(--text-2); cursor: pointer; }
+.hk-tag.on { background: var(--surface-2); color: var(--text); }
+.hk-actions { display: flex; gap: 2px; flex-wrap: wrap; justify-content: flex-end; }
+.hk-form { display: grid; gap: 8px; padding: 12px; margin: 10px 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+.hk-form label { display: grid; gap: 4px; font-size: 12.5px; color: var(--text-2); }
+.hk-form-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.hk-form-row .grow { flex: 1 1 260px; }
+.hk-preview { font-size: 12.5px; padding: 8px 10px; border-radius: 8px; }
+.hk-preview.ok { background: var(--ok-soft); color: var(--ok); }
+.hk-preview.low { background: var(--warn-soft); color: var(--warn); }
+@media (max-width: 760px) { .hk-item { grid-template-columns: 36px 1fr; } .hk-actions { grid-column: 1 / -1; justify-content: flex-start; } }

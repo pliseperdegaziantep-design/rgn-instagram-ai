@@ -17,6 +17,7 @@ async function connectDb() {
     dbState.error = null;
     startWorker();
     startScanner();
+    import('./sitelead.js').then((m) => m.startSiteLeadTicker()).catch(() => {});
     import('./mailer.js').then((m) => m.flushNoProvider()).catch(() => {});
     const ai = aiStatus();
     console.log(`[rgn-ai] hazır — ${config.appUrl} — yapay zekâ: ${ai.configured ? `${ai.provider}/${ai.model}${ai.mock ? ' (TEST)' : ''}` : 'BAĞLI DEĞİL'}`);
@@ -28,4 +29,4 @@ async function connectDb() {
 }
 connectDb();
 
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, async () => { stopWorker(); stopScanner(); await app.close(); await pool.end(); process.exit(0); });
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, async () => { stopWorker(); stopScanner(); import('./sitelead.js').then((m) => m.stopSiteLeadTicker()).catch(() => {}); await app.close(); await pool.end(); process.exit(0); });
