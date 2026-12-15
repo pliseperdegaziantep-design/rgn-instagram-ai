@@ -51,6 +51,40 @@ export function WhatsAppBox({ p, reload }: { p: any; reload: () => void }) {
       )}
       {c?.last_error && <p className="faint">Son hata: {c.last_error}</p>}
       {c && <WaLearned />}
+      <WaMetaTest />
+    </div>
+  );
+}
+
+/** Meta inceleme testi: yalnız Meta'nın test numarasından sahibin telefonuna hello_world şablonu (sunucuda ortam değişkenleri varsa görünür) */
+function WaMetaTest() {
+  const toast = useToast();
+  const { data } = useApi<any>('/api/ws/whatsapp/test-send');
+  const [busy, setBusy] = useState(false);
+  const [res, setRes] = useState<null | { ok: boolean; text: string }>(null);
+  if (!data?.enabled) return null;
+  async function send() {
+    setBusy(true);
+    setRes(null);
+    try {
+      const r = await api('/api/ws/whatsapp/test-send', { body: {} });
+      setRes({ ok: true, text: `Gönderildi · ${r.to_masked} · mesaj kimliği ${r.message_id}` });
+      toast('Test mesajı gönderildi');
+    } catch (e: any) {
+      setRes({ ok: false, text: e.message });
+    } finally { setBusy(false); }
+  }
+  return (
+    <div className="stack" style={{ gap: 8, border: '1px solid #e6e9ef', borderRadius: 12, padding: '12px 14px', background: '#fff' }}>
+      <div className="row between" style={{ alignItems: 'center' }}>
+        <b style={{ fontSize: 14 }}>Meta inceleme testi</b>
+        <span className="faint" style={{ fontSize: 12 }}>Alıcı: {data.to_masked}</span>
+      </div>
+      <p className="faint" style={{ margin: 0, fontSize: 13 }}>Yalnız Meta'nın test numarasından sizin telefonunuza örnek mesaj gönderir; müşterilere ve 0530 hattına gönderim kapalıdır.</p>
+      <div className="row" style={{ alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <Btn className="btn sm" loading={busy} onClick={send}>Test mesajı gönder</Btn>
+        {res && <span style={{ fontSize: 13, color: res.ok ? '#1a7f4b' : '#b42318' }}>{res.text}</span>}
+      </div>
     </div>
   );
 }

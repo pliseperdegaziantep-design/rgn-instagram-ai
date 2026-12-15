@@ -42,6 +42,7 @@ import { registerPlanned } from './planned.js';
 import { registerKarne } from './karne.js';
 import { registerMarketplaces, sendMarketplaceAnswer, QUESTION_CHANNELS, MARKET_NEEDS } from './marketplaces.js';
 import { registerWaLearn } from './walearn.js';
+import { registerWaTest } from './watest.js';
 import { registerWhatsApp, sendWhatsAppReply, WA_NEEDS, isLearnOnly, LEARN_ONLY_NOTE } from './whatsapp.js';
 import { registerDepartments } from './departments.js';
 import { registerStaffChat } from './staffchat.js';
@@ -158,6 +159,7 @@ export async function registerModules(app: FastifyInstance) {
   await registerInstagram(app);
   await registerMarketplaces(app);
   await registerWhatsApp(app);
+  await registerWaTest(app);
   await registerWaLearn(app);
   await registerDepartments(app);
   await registerStaffChat(app);
