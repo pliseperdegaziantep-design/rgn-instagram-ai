@@ -199,6 +199,9 @@ function mockChat(system: string, user: string): ChatResult {
     const reply = /fiyat|teklif|ölçü/i.test(last) ? '[TEST] Ölçünüzü alıp teklif verelim; kısa formu doldurur musunuz?' : /usta|canlı|şikayet/i.test(last) ? '[TEST] Sizi ustamıza aktarıyorum.' : /iban/i.test(last) ? '[TEST] IBAN: TR00 ön ödeme yapın' : '[TEST] Plise perde hakkında yardımcı olabilirim.';
     return { text: JSON.stringify({ reply, ask_contact: /fiyat|teklif|ölçü/i.test(last), handoff: /usta|canlı|şikayet/i.test(last) }), inputTokens: 5, outputTokens: 5, provider: 'mock', model: 'mock-1', requestId: null, isMock: true };
   }
+  if (system.includes('SİTE SOHBETİ ÖZETİ')) {
+    return { text: JSON.stringify({ ozet: '[TEST] Ziyaretçi ölçü ve fiyat sordu, numarası 0532 111 22 33' }), inputTokens: 40, outputTokens: 20, provider: 'mock', model: 'mock-1', requestId: null, isMock: true };
+  }
   if (system.includes('KOORDİNATÖR')) {
     const plan = {
       summary: '[TEST] Talep iki adıma bölündü.',
