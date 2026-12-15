@@ -555,7 +555,7 @@ html[data-nova] .nv-nav .nv-items a { font-size: 14px; padding: 8px 10px; }
 .studio .st-pill.tr, .studio .st-pill.a, .sv-a, .sv-legend .sv-a, .badge.a-hook, .sv-re { color: #c2410c; }
 .pv-chip.bad { color: #b91c1c; }
 /* En çok sorulan + Kanca Kütüphanesi (15.12.2026) */
-.studio .st-pill.s { background: rgba(230,120,40,.14); color: #c9601a; }
+.studio .st-pill.s { background: rgba(11,37,69,.10); color: #0b2545; }
 .studio .st-row.sss td:first-child { box-shadow: inset 4px 0 0 #e07a2c; }
 .studio .st-item.sss { border-left-color: #e07a2c; }
 .studio .st-faq-q { font-size: 12.5px; color: var(--text-2); margin-bottom: 2px; }
