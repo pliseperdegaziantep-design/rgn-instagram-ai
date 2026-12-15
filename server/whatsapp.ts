@@ -2,6 +2,12 @@
 // Bağlantı yolları: (1) Meta Embedded Signup "birlikte kullanım" (WhatsApp Business uygulamasındaki numara telefonda da kalır),
 // (2) Meta Cloud API elle (Phone Number ID + kalıcı erişim anahtarı), (3) 360dialog API anahtarı (BSP; birlikte kullanımı onlar kurar).
 // Gelen mesaj → Ortak gelen kutusu → satış asistanı otomatik yanıt (riskli mesaj/insana devir → onay). İşletme telefondan yazarsa bot o sohbette susar.
+//
+// YALNIZ OKU / ÖĞREN KİPİ (Ferhat'ın kesin kararı, 15.12.2026): RGN AI / Plisa WhatsApp'ta müşteriye ASLA yazmaz.
+// Varsayılan AÇIK; kapatmak için hem WA_ALLOW_SEND=1 ortam değişkeni hem de bağlantı ayarında learn_only=false gerekir (arayüzde böyle bir düğme yok).
+// Bu kipte: otomatik yanıt yok, okundu bilgisi yok, taslak/onay kuyruğu yok, gelen kutusundan gönderim yok.
+// Gelen mesajlar, işletmenin telefondan verdiği cevaplar (smb_message_echoes) ve geçmiş (history) yalnız öğrenmek için saklanır:
+// ham numara/profil adı yerine anahtarlı özet (waHash), metinler KVKK ayıklayıcısından (redactWaText) geçer, 12 ay sonra silinir.
 import type { FastifyInstance } from 'fastify';
 import crypto from 'node:crypto';
 import { z } from 'zod';
@@ -14,6 +20,7 @@ import { metaConfig } from './meta/graph.js';
 import { botReply, monthlyBudgetOk } from './salesbot.js';
 import { normalizePhone } from './modules.js';
 import { emit } from './automations.js';
+import { redactWaText, waHash } from './waprivacy.js';
 
 const D360 = process.env.D360_BASE ?? 'https://waba-v2.360dialog.io';
 const AUTO_ON = () => process.env.WA_AUTO_REPLY !== '0';
@@ -22,6 +29,14 @@ const PER_CONV_DAILY_CAP = 30;
 const PAUSE_AFTER_HUMAN_H = 3;
 const RISKY = /şikayet|şikâyet|iade|bozuk|kırık|kırıl|hasar|yırt|kötü|rezalet|berbat|dolandır|sahtekar|mağdur|parayı|param |geri öde|avukat|tüketici hakem|gelmedi|geç geldi|yanlış geldi|eksik geldi|memnun değil|cevap vermiyor|ulaşamıyorum|kandır/i;
 const HUMAN_ASK = /(usta|yetkili|insan|gerçek kişi|sizi aray|beni ara|telefonla|sesli)/i;
+
+/** Bu bağlantı yalnız okuma/öğrenme kipinde mi? (Varsayılan: evet. Müşteriye gönderim yolu bu kipte kapalıdır.) */
+export function isLearnOnly(conn: { config?: any } | null | undefined) {
+  if (process.env.WA_ALLOW_SEND !== '1') return true;
+  return conn?.config?.learn_only !== false;
+}
+export const LEARN_ONLY_NOTE = 'Bu WhatsApp hattı yalnız okuma/öğrenme kipinde: RGN AI müşteriye WhatsApp\'tan mesaj göndermez. Cevabı telefondaki WhatsApp Business uygulamasından yazın; RGN AI o cevaptan öğrenir.';
+const RETENTION = '12 months';
 
 export const WA_NEEDS =
   'Mevcut numara (WhatsApp Business uygulamasında kalır) için: Meta Embedded Signup "birlikte kullanım" veya 360dialog. Ayrı numara için Meta Cloud API: Phone Number ID + kalıcı erişim anahtarı. Bağlantı ayrıntıları Entegrasyonlar kartında.';
@@ -58,6 +73,8 @@ async function http(url: string, init: RequestInit, timeoutMs = 25000) {
 const graph = (path: string) => `${metaConfig.graphBase}/${metaConfig.version}${path}`;
 
 async function waPost(c: Creds, payload: any) {
+  // Son savunma hattı: yalnız oku kipinde hiçbir mesaj/okundu bilgisi Meta'ya gönderilmez
+  if (process.env.WA_ALLOW_SEND !== '1') throw new WaError('WhatsApp yalnız okuma kipinde; gönderim kapalı.', 403);
   if (c.mode === '360dialog') return http(`${D360}/messages`, { method: 'POST', headers: { 'D360-API-KEY': c.api_key!, 'content-type': 'application/json' }, body: JSON.stringify(payload) });
   return http(graph(`/${c.phone_number_id}/messages`), { method: 'POST', headers: { authorization: `Bearer ${c.token}`, 'content-type': 'application/json' }, body: JSON.stringify(payload) });
 }
@@ -84,6 +101,8 @@ function textOf(m: any): string | null {
     case 'button': return m.button?.text ?? '[Buton]';
     case 'interactive': return m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title ?? '[Seçim]';
     case 'reaction': return null; // tepki: yanıt tetiklemez
+    case 'media_placeholder': return '[Medya]'; // geçmiş eşitlemede medya içeriği gelmez
+    case 'unsupported': return null;
     default: return '[Desteklenmeyen mesaj türü]';
   }
 }
@@ -108,7 +127,63 @@ async function upsertConversation(conn: any, waId: string, name: string | null) 
   });
 }
 
+// ---------------- Yalnız oku: takma adlı kayıt ----------------
+const digitsOf = (v: any) => String(v ?? '').replace(/\D/g, '');
+async function learnConversation(conn: any, customerWaId: string) {
+  const h = waHash(customerWaId);
+  const ext = `wah:${h}`;
+  const short = h.slice(0, 6);
+  return tx(async (c) => {
+    // Geçmiş parçaları eşzamanlı gelebilir: aynı kişi için tek sohbet açılsın
+    await c.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`${conn.workspace_id}:${ext}`]);
+    const conv = (await c.query(`SELECT id FROM conversations WHERE workspace_id=$1 AND channel='whatsapp' AND external_thread_id=$2`, [conn.workspace_id, ext])).rows[0];
+    if (conv) return conv.id as string;
+    // Ad/numara yok: kişi kaydı yalnız takma adla tutulur (gelen kutusu modeli kişi ister)
+    const contact = (await c.query(`INSERT INTO contacts(workspace_id,name,phone,source,tags) VALUES ($1,$2,NULL,'whatsapp',$3) RETURNING id`, [conn.workspace_id, `WhatsApp kişi ${short}`, ['wa_okuma']])).rows[0];
+    // Kapalı + okunmuş: gelen kutusunu ve "yanıtsız sohbet" otomasyonlarını doldurmaz (cevap telefondan verilir)
+    const r = await c.query(
+      `INSERT INTO conversations(workspace_id,connection_id,channel,contact_id,subject,external_thread_id,status,is_unread,last_message_at,tags)
+       VALUES ($1,$2,'whatsapp',$3,$4,$5,'closed',false,now(),$6) RETURNING id`,
+      [conn.workspace_id, conn.id, contact.id, `WhatsApp · kişi ${short}`, ext, ['whatsapp', 'wa_okuma']],
+    );
+    return r.rows[0].id as string;
+  });
+}
+
+type LearnSource = 'live' | 'echo' | 'history';
+/** Tek mesajı takma adlı ve ayıklanmış olarak saklar; aynı mesaj (wamid) ikinci kez gelirse yazmaz. */
+async function learnStore(conn: any, customerWaId: string, m: any, direction: 'in' | 'out', source: LearnSource) {
+  if (!m?.id || !digitsOf(customerWaId)) return false;
+  const raw = textOf(m);
+  if (raw === null) return false;
+  const body = redactWaText(raw).text || '[Mesaj]';
+  const convId = await learnConversation(conn, customerWaId);
+  const ts = Number(m.timestamp) || Date.now() / 1000;
+  const meta = direction === 'out' ? { type: m.type, source, via: 'business_app' } : { type: m.type, source };
+  const ins = await one<any>(
+    `INSERT INTO messages(workspace_id,conversation_id,direction,body,delivery_status,provider_message_id,external_ref,meta,created_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$6,$7,to_timestamp($8)) ON CONFLICT DO NOTHING RETURNING id`,
+    [conn.workspace_id, convId, direction, body.slice(0, 5000), direction === 'out' ? 'sent' : null, String(m.id), JSON.stringify(meta), ts],
+  );
+  if (!ins) return false;
+  await q(
+    `UPDATE conversations SET last_message_at=GREATEST(last_message_at, to_timestamp($2)), ${direction === 'in' ? 'last_inbound_at=GREATEST(coalesce(last_inbound_at, to_timestamp($2)), to_timestamp($2))' : 'first_response_at=coalesce(first_response_at, to_timestamp($2))'} WHERE id=$1`,
+    [convId, ts],
+  );
+  return true;
+}
+async function scheduleLearn(ws: string) {
+  await enqueue('wa_learn', { workspaceId: ws }, { workspaceId: ws, key: `walearn:${ws}:${Math.floor(Date.now() / 600000)}`, maxAttempts: 2, delaySec: 60 }).catch(() => {});
+}
+
 async function handleInbound(conn: any, c: Creds, value: any) {
+  if (isLearnOnly(conn)) {
+    // Yalnız oku: profil adı okunmaz, okundu bilgisi gönderilmez, bildirim/otomasyon/otomatik yanıt yok
+    let n = 0;
+    for (const m of value.messages ?? []) if (m?.from && (await learnStore(conn, String(m.from), m, 'in', 'live'))) n++;
+    if (n) await scheduleLearn(conn.workspace_id);
+    return;
+  }
   const names = new Map<string, string>((value.contacts ?? []).map((x: any) => [String(x.wa_id), x.profile?.name ?? null]));
   for (const m of value.messages ?? []) {
     if (!m?.id || !m.from) continue;
@@ -135,6 +210,13 @@ async function handleInbound(conn: any, c: Creds, value: any) {
 
 /** İşletme WhatsApp Business uygulamasından (telefondan) yazdı: gelen kutusuna işle, bot bu sohbette bir süre sussun */
 async function handleEchoes(conn: any, value: any) {
+  if (isLearnOnly(conn)) {
+    // İşletmenin telefondan verdiği gerçek cevap: öğrenmenin asıl kaynağı
+    let n = 0;
+    for (const m of value.message_echoes ?? []) if (m?.to && (await learnStore(conn, String(m.to), m, 'out', 'echo'))) n++;
+    if (n) await scheduleLearn(conn.workspace_id);
+    return;
+  }
   for (const m of value.message_echoes ?? []) {
     if (!m?.id || !m.to) continue;
     const text = textOf(m) ?? '[Mesaj]';
@@ -146,6 +228,37 @@ async function handleEchoes(conn: any, value: any) {
     if (!ins) continue;
     await q(`UPDATE conversations SET first_response_at=coalesce(first_response_at, now()), last_message_at=now(), bot_paused_until=now() + interval '${PAUSE_AFTER_HUMAN_H} hours' WHERE id=$1`, [conv.id]);
   }
+}
+
+/** Coexistence geçmiş eşitlemesi: parça parça gelen eski sohbetler (son 6 aya kadar). Hata 2593109 = işletme geçmiş paylaşımını kapattı. */
+async function handleHistory(conn: any, value: any) {
+  const biz = digitsOf(value.metadata?.display_phone_number);
+  let n = 0;
+  for (const h of value.history ?? []) {
+    if (h?.errors?.length) {
+      const off = h.errors.some((e: any) => Number(e?.code) === 2593109);
+      await q(`UPDATE connections SET config = config || $2::jsonb WHERE id=$1`, [conn.id, JSON.stringify({ history_status: off ? 'off' : 'error', history_error: String(h.errors[0]?.title ?? h.errors[0]?.message ?? '').slice(0, 200) })]);
+      await q(`INSERT INTO notifications(workspace_id,kind,title,body,link,dedupe_key) VALUES ($1,'token',$2,$3,'/entegrasyonlar',$4) ON CONFLICT DO NOTHING`, [
+        conn.workspace_id,
+        off ? 'WhatsApp geçmişi paylaşılmadı' : 'WhatsApp geçmişi alınamadı',
+        off ? 'Bağlanırken telefonda "sohbet geçmişini paylaş" kapalı seçilmiş. Yeni mesajlardan öğrenmeye devam ediliyor; geçmiş için bağlantıyı yeniden kurup paylaşımı onaylayın.' : 'Meta geçmiş eşitlemesinde hata bildirdi. Yeni mesajlardan öğrenmeye devam ediliyor.',
+        `wahist:${conn.id}:${off ? 'off' : 'err'}`,
+      ]);
+      continue;
+    }
+    for (const t of h?.threads ?? []) {
+      const cust = String(t?.id ?? '');
+      for (const m of t?.messages ?? []) {
+        const from = digitsOf(m?.from);
+        const out = biz ? from === biz : from !== digitsOf(cust);
+        if (await learnStore(conn, cust, m, out ? 'out' : 'in', 'history')) n++;
+      }
+    }
+    const progress = Number(h?.metadata?.progress);
+    if (Number.isFinite(progress)) await q(`UPDATE connections SET config = config || $2::jsonb WHERE id=$1`, [conn.id, JSON.stringify({ history_status: progress >= 100 ? 'done' : 'running', history_progress: progress })]);
+  }
+  if (n) await scheduleLearn(conn.workspace_id);
+  return n;
 }
 
 async function handleStatuses(value: any) {
@@ -170,6 +283,9 @@ async function processPayload(body: any, onlyConn?: any) {
           await handleInbound(conn, c, v);
           await handleStatuses(v);
         } else if (ch.field === 'smb_message_echoes') await handleEchoes(conn, v);
+        else if (ch.field === 'history') await handleHistory(conn, v);
+        // smb_app_state_sync: telefondaki rehber (ad + numara) gelir — KVKK gereği HİÇBİR alanı saklanmaz, okunmaz
+        else if (ch.field === 'smb_app_state_sync') { /* bilinçli olarak yok sayılır */ }
         handled++;
       }
     }
@@ -198,6 +314,7 @@ registerJob('wa_auto_reply', async (p: { conversationId: string; messageId: stri
   if (!AUTO_ON()) return;
   const conv = await one<any>(`SELECT v.*, c.status conn_status, c.token_enc, c.config conn_config FROM conversations v JOIN connections c ON c.id=v.connection_id WHERE v.id=$1`, [p.conversationId]);
   if (!conv || conv.conn_status !== 'connected' || conv.conn_config?.auto_reply === false) return;
+  if (isLearnOnly({ config: conv.conn_config })) return; // yalnız oku: kuyrukta kalmış eski iş de gönderemez
   if (conv.needs_human) return;
   if (conv.bot_paused_until && new Date(conv.bot_paused_until) > new Date()) return;
   const ws = conv.workspace_id;
@@ -254,8 +371,9 @@ registerJob('wa_auto_reply', async (p: { conversationId: string; messageId: stri
 
 /** Gelen kutusundan elle gönderim (yalnızca son müşteri mesajından sonraki 24 saat içinde serbest metin) */
 export async function sendWhatsAppReply(conversationId: string, ws: string, text: string) {
-  const conv = await one<any>(`SELECT v.external_thread_id, v.last_inbound_at, c.status, c.token_enc FROM conversations v JOIN connections c ON c.id=v.connection_id WHERE v.id=$1 AND v.workspace_id=$2 AND v.channel='whatsapp'`, [conversationId, ws]);
+  const conv = await one<any>(`SELECT v.external_thread_id, v.last_inbound_at, c.status, c.token_enc, c.config FROM conversations v JOIN connections c ON c.id=v.connection_id WHERE v.id=$1 AND v.workspace_id=$2 AND v.channel='whatsapp'`, [conversationId, ws]);
   if (!conv) throw notFound();
+  if (isLearnOnly(conv) || String(conv.external_thread_id).startsWith('wah:')) throw bad(LEARN_ONLY_NOTE);
   if (conv.status !== 'connected') throw bad('WhatsApp bağlantısı yok veya süresi dolmuş.');
   if (!conv.last_inbound_at || Date.now() - new Date(conv.last_inbound_at).getTime() > 24 * 3600 * 1000)
     throw bad('Müşterinin son mesajının üzerinden 24 saat geçti; WhatsApp kuralı gereği serbest mesaj gönderilemez. Müşteriyi arayın veya telefondaki WhatsApp\'tan yazın.');
@@ -274,8 +392,8 @@ async function saveConnection(ws: string, userId: string, c: Creds, display: str
   const hookKey = crypto.randomBytes(18).toString('base64url');
   const ext = c.phone_number_id ?? `d360:${(c.api_key ?? '').slice(-8)}`;
   const conn = await one<any>(
-    `INSERT INTO connections(workspace_id,provider,status,display_name,external_account_id,token_enc,public_key,config) VALUES ($1,'whatsapp','connected',$2,$3,$4,$5,'{"auto_reply":true}')
-     ON CONFLICT (workspace_id,provider,external_account_id) DO UPDATE SET status='connected', token_enc=EXCLUDED.token_enc, display_name=EXCLUDED.display_name, last_error=NULL, updated_at=now()
+    `INSERT INTO connections(workspace_id,provider,status,display_name,external_account_id,token_enc,public_key,config) VALUES ($1,'whatsapp','connected',$2,$3,$4,$5,'{"auto_reply":false,"learn_only":true}')
+     ON CONFLICT (workspace_id,provider,external_account_id) DO UPDATE SET status='connected', token_enc=EXCLUDED.token_enc, config = connections.config || '{"auto_reply":false,"learn_only":true}'::jsonb, display_name=EXCLUDED.display_name, last_error=NULL, updated_at=now()
      RETURNING id, public_key`,
     [ws, `WhatsApp ${display}`.slice(0, 120), ext, encrypt(JSON.stringify(c)), hookKey],
   );
@@ -302,6 +420,8 @@ export async function registerWhatsApp(app: FastifyInstance) {
       webhook_url: `${config.appUrl}/api/webhooks/meta`,
       verify_token_set: !!metaConfig.verifyToken,
       signup_url: `${config.appUrl}/wa-signup`,
+      learn_only: process.env.WA_ALLOW_SEND !== '1',
+      webhook_fields: ['messages', 'smb_message_echoes', 'history', 'smb_app_state_sync'],
     };
   });
 
@@ -370,6 +490,7 @@ export async function registerWhatsApp(app: FastifyInstance) {
   app.post('/api/ws/whatsapp/auto-reply', async (req) => {
     const ctx = await wsAuth(req, 'integrations.manage');
     const b = z.object({ enabled: z.boolean() }).parse(req.body);
+    if (b.enabled && process.env.WA_ALLOW_SEND !== '1') throw bad(LEARN_ONLY_NOTE);
     await q(`UPDATE connections SET config = config || jsonb_build_object('auto_reply', $2::boolean) WHERE workspace_id=$1 AND provider='whatsapp'`, [ctx.workspaceId, b.enabled]);
     await audit({ workspaceId: ctx.workspaceId, userId: ctx.userId, action: 'whatsapp.auto_reply', meta: b });
     return { ok: true };
@@ -398,7 +519,7 @@ export async function registerWhatsApp(app: FastifyInstance) {
     const cfg = JSON.stringify({ appId: metaConfig.appId, configId: esConfigId, version: metaConfig.version });
     reply.type('text/html; charset=utf-8').send(`<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WhatsApp bağla · RGN AI</title>
 <style>body{font-family:system-ui,sans-serif;max-width:560px;margin:40px auto;padding:0 16px;color:#1b1f24}button{background:#25d366;color:#fff;border:0;border-radius:8px;padding:12px 18px;font-size:16px;cursor:pointer}#s{margin-top:16px;white-space:pre-wrap}</style></head>
-<body><h2>WhatsApp Business numaranızı bağlayın</h2><p>Mevcut WhatsApp Business uygulamanızdaki numara telefonda kalmaya devam eder; mesajlar RGN AI gelen kutusuna da düşer. Açılan Meta penceresinde işletmenizi ve numaranızı seçin, telefonunuzdaki WhatsApp Business uygulamasında çıkan onayı verin.</p>
+<body><h2>WhatsApp Business numaranızı bağlayın</h2><p>Mevcut WhatsApp Business uygulamanızdaki numara telefonda kalmaya devam eder. RGN AI bu hatta <b>yalnız okur ve öğrenir; müşteriye mesaj göndermez</b>. Açılan Meta penceresinde işletmenizi ve numaranızı seçin, telefonunuzdaki WhatsApp Business uygulamasında çıkan QR kodu okutup <b>sohbet geçmişini paylaşma</b> onayını verin.</p>
 <button id="b">Facebook ile bağla</button><div id="s"></div>
 <script id="cfg" type="application/json">${cfg.replace(/</g, '\\u003c')}</script><script src="/wa-signup.js"></script></body></html>`);
   });

@@ -39,7 +39,8 @@ import { registerKbStudio } from './kbstudio.js';
 import { registerPlanned } from './planned.js';
 import { registerKarne } from './karne.js';
 import { registerMarketplaces, sendMarketplaceAnswer, QUESTION_CHANNELS, MARKET_NEEDS } from './marketplaces.js';
-import { registerWhatsApp, sendWhatsAppReply, WA_NEEDS } from './whatsapp.js';
+import { registerWaLearn } from './walearn.js';
+import { registerWhatsApp, sendWhatsAppReply, WA_NEEDS, isLearnOnly, LEARN_ONLY_NOTE } from './whatsapp.js';
 import { registerDepartments } from './departments.js';
 import { registerStaffChat } from './staffchat.js';
 import { registerRivals } from './rivals.js';
@@ -155,6 +156,7 @@ export async function registerModules(app: FastifyInstance) {
   await registerInstagram(app);
   await registerMarketplaces(app);
   await registerWhatsApp(app);
+  await registerWaLearn(app);
   await registerDepartments(app);
   await registerStaffChat(app);
   await registerRivals(app);
@@ -759,6 +761,10 @@ export async function registerModules(app: FastifyInstance) {
     if (!v) throw notFound();
     if (can(ctx.role, 'inbox.reply')) await q(`UPDATE conversations SET is_unread=false WHERE id=$1`, [id]);
     const messages = await q(`SELECT m.*, u.name author_name FROM messages m LEFT JOIN users u ON u.id=m.author_id WHERE m.conversation_id=$1 AND m.workspace_id=$2 ORDER BY m.created_at`, [id, ctx.workspaceId]);
+    if (v.channel === 'whatsapp') {
+      const wc = await one<any>(`SELECT config FROM connections WHERE id=$1`, [v.connection_id]);
+      if (isLearnOnly(wc) || String(v.external_thread_id ?? '').startsWith('wah:')) return { ...v, messages, can_send_via_provider: false, learn_only: true, send_note: LEARN_ONLY_NOTE };
+    }
     if (v.channel === 'whatsapp') return { ...v, messages, can_send_via_provider: true, send_note: 'WhatsApp: "WhatsApp\'tan gönder" yanıtı doğrudan müşteriye iletir (müşterinin son mesajından sonraki 24 saat içinde). Siz yanıtlayınca otomatik asistan bu sohbette 3 saat susar.' };
     if (QUESTION_CHANNELS[v.channel]) return { ...v, messages, can_send_via_provider: true, send_note: 'Bu bir pazaryeri müşteri sorusu. "Pazaryerine gönder" yanıtı doğrudan soruya cevap olarak yayınlar (10–2000 karakter; telefon, link, IBAN yazmayın).' };
     if (['messenger', 'facebook_comment', 'instagram_comment', 'instagram_dm'].includes(v.channel)) return { ...v, messages, can_send_via_provider: true, send_note: v.channel === 'messenger' || v.channel === 'instagram_dm' ? '"Doğrudan gönder" yanıtı müşteriye mesaj olarak iletir (müşterinin son mesajından sonraki 24 saat içinde).' : '"Doğrudan gönder" yanıtı yorumun altına herkese açık olarak yazar.' };
@@ -832,8 +838,10 @@ export async function registerModules(app: FastifyInstance) {
   app.post('/api/ws/inbox/:id/ai-draft', async (req) => {
     const ctx = await wsAuth(req, 'inbox.reply');
     const id = idParam(req);
-    const conv = await one<any>(`SELECT id FROM conversations WHERE id=$1 AND workspace_id=$2`, [id, ctx.workspaceId]);
+    const conv = await one<any>(`SELECT id, channel FROM conversations WHERE id=$1 AND workspace_id=$2`, [id, ctx.workspaceId]);
     if (!conv) throw notFound();
+    // Yalnız oku WhatsApp hattında yanıt taslağı üretilmez (gönderilebilecek hiçbir şey hazırlanmaz)
+    if (conv.channel === 'whatsapp' && process.env.WA_ALLOW_SEND !== '1') throw bad(LEARN_ONLY_NOTE);
     const last = await q<any>(`SELECT direction, body FROM messages WHERE conversation_id=$1 AND direction<>'note' ORDER BY created_at DESC LIMIT 6`, [id]);
     const lastIn = last.find((m) => m.direction === 'in');
     if (!lastIn) throw bad('Yanıtlanacak müşteri mesajı yok.');

@@ -211,7 +211,7 @@ export async function runTask(taskId: string) {
     }
     if (task.input.conversation_id) {
       await c.query(
-        `INSERT INTO messages(workspace_id,conversation_id,direction,body,delivery_status,citations) SELECT $1,id,'out',$3,'draft',$4 FROM conversations WHERE id=$2 AND workspace_id=$1`,
+        `INSERT INTO messages(workspace_id,conversation_id,direction,body,delivery_status,citations) SELECT $1,id,'out',$3,'draft',$4 FROM conversations WHERE id=$2 AND workspace_id=$1 AND NOT (channel='whatsapp' AND coalesce(external_thread_id,'') LIKE 'wah:%')`, // yalnız oku WhatsApp: taslak yok
         // Müşteriye gidecek taslakta kaynak etiketleri ([K1], [K2K3]) görünmez; kaynaklar citations alanında kalır
         [task.workspace_id, task.input.conversation_id, String(parsed!.body).replace(/\s*\[(?:K\d+)+(?:[,\s]*K\d+)*\]/g, '').trim(), JSON.stringify(citations)],
       );
