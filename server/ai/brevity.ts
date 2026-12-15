@@ -25,6 +25,7 @@ export function kisaOzKurali(kind: BrevityKind = 'mesaj') {
 - Liste, madde, başlık yok; serilerin hepsinin fiyatını sıralama. Fiyat sorulursa (ve bu kanalda fiyat yazmak yasak değilse) yalnız sorulan serinin ya da en çok tercih edilen serinin fiyatını söyle.
 - Kargo, yuvarlama, en az m², garanti, üretim süresi gibi ayrıntıları sorulmadıkça yazma.
 - En fazla BİR soru ya da BİR yönlendirme.${kind === 'yorum' ? YORUM_SATIRI : kind === 'karma' ? YORUM_SATIRI + ' (Pazaryeri sorularında dış kanala yönlendirme yasak; orada talepteki kurala uy.)' : ''}
+- SATIŞ YAKLAŞIMI (kısalık her zaman önce gelir): soruya dürüst ve açık cevap ver, uydurma; itirazda önce duyguyu kısa adlandır ("Bütçe önemli, anlıyorum"), sonra tek açık soru; ihtiyacı bilmiyorsan tek soru (nereye / ne için), biliyorsan tek net öneri + tek cümle neden; şikâyette önce kısa anlayış, sonra çözüm yolu (video iste, DM/WhatsApp'a al), herkese açık yerde tartışma yok; sosyal kanıt yalnız gerçek olan, sahte aciliyet yok; küçük bir sonraki adım öner, baskı yapma.
 - ${KISA_OZ_ORNEK}`;
 }
 
