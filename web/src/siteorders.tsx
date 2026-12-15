@@ -81,6 +81,7 @@ export function SiteOrders() {
   const [onlyFlag, setOnlyFlag] = useState(true);
   const { data, error, loading, reload } = useApi<any>(`/api/ws/site-orders?days=${days}`);
   const [syncing, setSyncing] = useState(false);
+  const [reconnect, setReconnect] = useState(false);
   if (error) return <ErrorBox error={error} retry={reload} />;
   if (loading && !data) return <Loading />;
   const conn = data?.connection;
@@ -110,7 +111,14 @@ export function SiteOrders() {
             <span style={{ flex: 1 }} />
             {[7, 30, 90].map((d) => <button key={d} className={`btn sm ${days === d ? 'primary' : ''}`} onClick={() => setDays(d)}>{d} gün</button>)}
             <Btn className="btn sm" loading={syncing} onClick={sync}>Şimdi senkronla</Btn>
+            {can('integrations.manage') && <button className="btn sm" onClick={() => setReconnect(!reconnect)}>{reconnect ? 'Vazgeç' : 'Bağlantıyı yenile'}</button>}
           </div>
+          {can('integrations.manage') && (reconnect || /şifre|kullanıcı adı|giriş/i.test(String(conn.last_error ?? ''))) && (
+            <div className="card stack">
+              <div className="faint" style={{ fontSize: 13 }}>Panel girişi değiştiyse yönetici kullanıcı adı ve şifresini yeniden girin; şifre şifreli saklanır, panelde hiçbir şey değiştirilmez.</div>
+              <Connect done={() => { setReconnect(false); reload(); }} />
+            </div>
+          )}
           <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(170px,1fr))', gap: 12 }}>
             <Kpi label="Sipariş" value={String(live.length)} sub={`${orders.length - live.length} iptal hariç`} />
             <Kpi label="Sipariş tutarı" value={tl(ciro)} sub={tahsil ? `Tahsil edilen ${tl(tahsil)}` : 'Tahsilat panelde işaretlendikçe görünür'} tone="ok" />
