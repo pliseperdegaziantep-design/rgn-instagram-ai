@@ -293,7 +293,7 @@ function App() {
   else if (p === '/mali') page = <Finance />;
   else if (p === '/gorevler') page = <P.Tasks />;
   else if (p.startsWith('/gorevler/')) page = <P.TaskDetail id={p.split('/')[2]} />;
-  else if (p === '/icerik') page = <ContentStudio />;
+  else if (p === '/icerik') page = <ContentStudio key={active.id} />;
   else if (p.startsWith('/icerik/')) page = <P.ContentEditor id={p.split('/')[2]} />;
   else if (p === '/onaylar') page = <P.Approvals />;
   else if (p === '/hafiza') page = <P.Knowledge />;

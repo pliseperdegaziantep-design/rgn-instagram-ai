@@ -1,0 +1,38 @@
+.ig-method{min-width:0;overflow-wrap:anywhere;scroll-margin-top:96px}
+.ig-method .ig-summary,.ig-method .ig-tools,.ig-method .ig-materials{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}
+.ig-method .ig-summary{font-size:13px;color:var(--text-2);gap:8px 22px}
+.ig-method .ig-summary b{color:var(--text)}
+.ig-method .ig-form{margin:18px 0 8px;min-width:0;border:1px solid var(--line);border-radius:14px;padding:16px}
+.ig-method legend{font-size:15px;font-weight:700;padding:0 6px}
+.ig-method .ig-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.ig-method label{display:grid;gap:6px;font-size:13px;font-weight:600;min-width:0}
+.ig-method select,.ig-method input:not([type=checkbox]),.ig-method textarea{min-width:0;width:100%;border-radius:9px;border:1px solid var(--line);font:inherit;padding:10px 12px;color:var(--text);background:var(--surface);box-sizing:border-box}
+.ig-method textarea{resize:vertical;min-height:66px;line-height:1.55}
+.ig-method .ig-materials label,.ig-method .ig-check{display:flex;align-items:center;gap:7px;cursor:pointer;font-weight:500}
+.ig-method .ig-check{margin:10px 0}
+.ig-method input[type=checkbox]{width:16px;height:16px;flex:none;margin:0;accent-color:#1e55c9}
+.ig-method .ig-materials label{border-radius:8px;border:1px solid var(--line);padding:9px 11px}
+.ig-method .ig-materials label:has(:checked){background:#eef4ff;color:#153e90;border-color:#8daaf1}
+.ig-method .ig-tools{align-items:end}
+.ig-method .ig-tools small{align-self:center}
+.ig-method details{margin:12px 0;padding:12px 0;border-top:1px solid var(--line)}
+.ig-method summary{font-size:14px;cursor:pointer;font-weight:650}
+.ig-method details[open]>summary{margin-bottom:12px}
+.ig-method .ig-runs{margin-top:22px}
+.ig-method .ig-pair{grid-template-columns:repeat(2,minmax(0,1fr))}
+.ig-method .ig-why{margin:18px 0}
+.ig-method .ig-why p{font-size:14px}
+.ig-method .ig-score{font-size:13px;display:flex;justify-content:space-between;gap:6px}
+.ig-method .ig-spoken{padding:8px 12px;color:white;background:#161e2c;border-radius:7px;line-height:1.65}
+.ig-method .ig-spoken mark{background:none;color:#F5B800}
+.ig-method .ppg-shot small{display:block;margin-bottom:4px}
+.ig-method .ppg-rail button{min-width:0}
+.ig-method button:focus-visible,.ig-method summary:focus-visible{outline:3px solid #4974e9;outline-offset:2px}
+.ig-dates{border-bottom:1px solid var(--line);padding-bottom:8px;margin-bottom:12px}
+@media(max-width:740px){
+ .ig-method .ig-fields,.ig-method .ig-pair{grid-template-columns:minmax(0,1fr)}
+ .ig-method .ig-form{padding:12px}
+ .ig-method .ig-tools label,.ig-method .ig-tools button{width:100%}
+ .ig-method .ppg-rail{display:grid;grid-template-columns:1fr}
+ .ig-method .ppg-rail button{max-width:none}
+}

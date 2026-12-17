@@ -1,3 +1,4 @@
+import {sharedMigration,optionalMigration} from './ig-schema.js';
 import pg from 'pg';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -42,12 +43,29 @@ export async function tx<T>(fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
 }
 
 export async function migrate(dir = path.resolve('migrations')) {
-  await pool.query(`CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz DEFAULT now())`);
+  if (!(await one("SELECT to_regclass('schema_migrations') AS name"))?.name)
+    await pool.query(`CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz DEFAULT now())`);
   const done = new Set((await q<{ name: string }>('SELECT name FROM schema_migrations')).map((r) => r.name));
-  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
+  const files = fs.readdirSync(dir).filter(sharedMigration).sort();
+  let optionalFailed = false;
   for (const f of files) {
     if (done.has(f)) continue;
     const sql = fs.readFileSync(path.join(dir, f), 'utf8');
+    if (optionalMigration(f)) {
+      if (optionalFailed) continue;
+      try {
+        await tx(async (c) => {
+          await c.query("SET LOCAL lock_timeout='5s'");
+          await c.query(sql);
+          await c.query('INSERT INTO schema_migrations(name) VALUES ($1)', [f]);
+        });
+        console.log(`[migrate] uygulandı: ${f}`);
+      } catch (e: any) {
+        optionalFailed = true;
+        console.error(`[migrate] isteğe bağlı ${f} uygulanamadı; Instagram bölümü kapalı kalacak:`, String(e?.message ?? e));
+      }
+      continue;
+    }
     await tx(async (c) => {
       await c.query(sql);
       await c.query('INSERT INTO schema_migrations(name) VALUES ($1)', [f]);

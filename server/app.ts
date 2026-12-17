@@ -21,14 +21,14 @@ import { HttpError, bad, forbidden, notFound, COOKIE, Ctx, auth, wsAuth, idParam
 import { registerModules, ensurePipeline } from './modules.js';
 import { emit } from './automations.js';
 import { dbState } from './dbstate.js';
-import { extFromName, indexSource, knowledgeWarnings } from './knowledge.js';
+import { extFromName, queueIndex, indexSource, knowledgeWarnings } from './knowledge.js';
 import { enqueue, registerJob } from './jobs.js';
 import { runTask } from './ai/tasks.js';
 import { AGENTS, FORMAT_LABELS } from './ai/agents.js';
 import { aiStatus } from './ai/provider.js';
 import { getProductName, setProductName, audit } from './settings.js';
 
-registerJob('index_source', async (p) => indexSource(p.sourceId));
+registerJob('index_source', async (p,job) => indexSource(p,job));
 registerJob('run_task', async (p) => runTask(p.taskId));
 
 declare module 'fastify' {
@@ -346,7 +346,7 @@ export async function buildApp(opts: { logger?: boolean; serveWeb?: boolean } = 
       `INSERT INTO knowledge_sources(workspace_id,title,kind,raw_text,valid_from,valid_until,created_by,mime_type) VALUES ($1,$2,$3,$4,$5,$6,$7,'text/plain') RETURNING id`,
       [ctx.workspaceId, b.title, b.kind, b.text, b.valid_from ?? null, b.valid_until ?? null, ctx.userId],
     );
-    await enqueue('index_source', { sourceId: s!.id }, { workspaceId: ctx.workspaceId, key: `index:${s!.id}:1` });
+    await queueIndex(ctx.workspaceId,s!.id,1);
     await audit({ workspaceId: ctx.workspaceId, userId: ctx.userId, action: 'knowledge.create', targetId: s!.id });
     return { id: s!.id };
   });
@@ -376,7 +376,7 @@ export async function buildApp(opts: { logger?: boolean; serveWeb?: boolean } = 
       `INSERT INTO knowledge_sources(workspace_id,title,kind,file_name,mime_type,storage_key,valid_from,valid_until,created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
       [ctx.workspaceId, meta.title || file.filename, meta.kind, path.basename(file.filename).slice(0, 200), file.mimetype, key, meta.valid_from ?? null, meta.valid_until ?? null, ctx.userId],
     );
-    await enqueue('index_source', { sourceId: s!.id }, { workspaceId: ctx.workspaceId, key: `index:${s!.id}:1` });
+    await queueIndex(ctx.workspaceId,s!.id,1);
     await audit({ workspaceId: ctx.workspaceId, userId: ctx.userId, action: 'knowledge.upload', targetId: s!.id, meta: { file: file.filename } });
     return { id: s!.id };
   });
@@ -396,7 +396,7 @@ export async function buildApp(opts: { logger?: boolean; serveWeb?: boolean } = 
       [id, ctx.workspaceId, b.title ?? null, b.text ?? null, b.valid_from ?? null, b.valid_until ?? null, b.valid_from !== undefined, b.valid_until !== undefined],
     );
     // Eski sürümün bölümleri yeniden indekslenene kadar cevaplarda kullanılmaz (status=queued filtrelenir)
-    await enqueue('index_source', { sourceId: id }, { workspaceId: ctx.workspaceId, key: `index:${id}:${r!.version}` });
+    await queueIndex(ctx.workspaceId,id,r!.version);
     await audit({ workspaceId: ctx.workspaceId, userId: ctx.userId, action: 'knowledge.update', targetId: id, meta: { version: r!.version } });
     return { ok: true, version: r!.version };
   });
@@ -404,9 +404,7 @@ export async function buildApp(opts: { logger?: boolean; serveWeb?: boolean } = 
   app.post('/api/ws/knowledge/:id/reprocess', async (req) => {
     const ctx = await wsAuth(req, 'knowledge.write');
     const id = idParam(req);
-    const s = await one<any>(`UPDATE knowledge_sources SET status='queued' WHERE id=$1 AND workspace_id=$2 RETURNING version`, [id, ctx.workspaceId]);
-    if (!s) throw notFound();
-    await enqueue('index_source', { sourceId: id }, { workspaceId: ctx.workspaceId, key: `index:${id}:${s.version}:${Date.now()}` });
+    if(!await queueIndex(ctx.workspaceId,id))throw notFound();
     return { ok: true };
   });
 
@@ -627,7 +625,7 @@ export async function buildApp(opts: { logger?: boolean; serveWeb?: boolean } = 
       const s = await one<{ id: string }>(`INSERT INTO knowledge_sources(workspace_id,title,kind,raw_text,created_by,mime_type) VALUES ($1,$2,'note',$3,$4,'text/plain') RETURNING id`, [
         ctx.workspaceId, `Toplu onaylanan bilgi önerileri (${new Date().toISOString().slice(0, 10)})`, text.slice(0, 200000), ctx.userId,
       ]);
-      await enqueue('index_source', { sourceId: s!.id }, { workspaceId: ctx.workspaceId, key: `index:${s!.id}:1` });
+      await queueIndex(ctx.workspaceId,s!.id,1);
     }
     await audit({ workspaceId: ctx.workspaceId, userId: ctx.userId, action: 'approval.decide_all', meta: { decision: b.decision, count: rows.length } });
     return { ok: true, count: rows.length };
@@ -647,7 +645,7 @@ export async function buildApp(opts: { logger?: boolean; serveWeb?: boolean } = 
       const s = await one<{ id: string }>(`INSERT INTO knowledge_sources(workspace_id,title,kind,raw_text,created_by,mime_type) VALUES ($1,$2,'note',$3,$4,'text/plain') RETURNING id`, [
         ctx.workspaceId, ('Sahibinden öğrenildi: ' + topic).slice(0, 80), note, ctx.userId,
       ]);
-      await enqueue('index_source', { sourceId: s!.id }, { workspaceId: ctx.workspaceId, key: `index:${s!.id}:1` });
+      await queueIndex(ctx.workspaceId,s!.id,1);
     }
     await audit({ workspaceId: ctx.workspaceId, userId: ctx.userId, action: 'approval.decide', targetId: id, meta: { decision: b.decision, kind: a.kind } });
     return { ok: true };

@@ -1104,6 +1104,26 @@ export async function registerModules(app: FastifyInstance) {
     }
   });
 
+  // Keep the existing ownership/confirmation checks. Never remove files before FK checks commit.
+  async function removeConfirmed(ids:string[],user?:string){
+    try{
+      await tx(async c=>{
+        for(const id of ids){
+          await c.query('SELECT id FROM workspaces WHERE id=$1 FOR UPDATE',[id]);
+          const optional=await c.query("SELECT to_regclass('public.ig_brand_binding') IS NOT NULL AS present");
+          if(optional.rows[0].present&&(await c.query('SELECT 1 FROM public.ig_brand_binding WHERE workspace_id=$1',[id])).rowCount)
+            throw bad('Instagram marka bağı için saklama incelemesi gerekli. Silme durduruldu.');
+          await c.query('DELETE FROM workspaces WHERE id=$1',[id]);
+        }
+        if(user)await c.query('DELETE FROM users WHERE id=$1',[user]);
+      });
+    }catch(e:any){
+      if(e?.code==='23503')throw bad('Bağlı kayıtların saklama koşulları incelenmeli. Silme durduruldu.');
+      throw e;
+    }
+    for(const id of ids)await fsp.rm(path.join(config.storageDir,id),{recursive:true,force:true});
+  }
+
   // ===================== Veri silme =====================
   app.delete('/api/ws', async (req) => {
     const ctx = await wsAuth(req, 'workspace.update');
@@ -1111,8 +1131,7 @@ export async function registerModules(app: FastifyInstance) {
     const { confirm_name } = z.object({ confirm_name: z.string() }).parse(req.body);
     const ws = await one<any>('SELECT name FROM workspaces WHERE id=$1', [ctx.workspaceId]);
     if (ws.name !== confirm_name) throw bad('Onay için marka adını tam olarak yazın.');
-    await q('DELETE FROM workspaces WHERE id=$1', [ctx.workspaceId]);
-    await fsp.rm(path.join(config.storageDir, ctx.workspaceId), { recursive: true, force: true });
+    await removeConfirmed([ctx.workspaceId]);
     await audit({ workspaceId: null, userId: ctx.userId, action: 'workspace.delete', targetId: ctx.workspaceId, meta: { name: ws.name } });
     return { ok: true };
   });
@@ -1129,11 +1148,7 @@ export async function registerModules(app: FastifyInstance) {
     );
     if (blocking.length) throw bad(`Önce şu markalarda sahipliği devredin veya markayı silin: ${blocking.map((b) => b.name).join(', ')}`);
     const solo = await q<any>(`SELECT workspace_id FROM memberships m WHERE user_id=$1 AND (SELECT count(*) FROM memberships x WHERE x.workspace_id=m.workspace_id)=1`, [ctx.userId]);
-    for (const s of solo) {
-      await q('DELETE FROM workspaces WHERE id=$1', [s.workspace_id]);
-      await fsp.rm(path.join(config.storageDir, s.workspace_id), { recursive: true, force: true });
-    }
-    await q('DELETE FROM users WHERE id=$1', [ctx.userId]);
+    await removeConfirmed(solo.map(s=>s.workspace_id),ctx.userId);
     await audit({ userId: null, action: 'user.delete', targetId: ctx.userId });
     reply.clearCookie('rgn_session', { path: '/' });
     return { ok: true };

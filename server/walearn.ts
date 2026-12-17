@@ -1,3 +1,4 @@
+import {queueIndex} from './knowledge.js';
 // WhatsApp'tan öğrenme (yalnız oku hattı, Ferhat'ın kararı 15.12.2026).
 // Müşterinin sorusu → işletmenin telefondan verdiği GERÇEK cevap (smb_message_echoes / history) çiftleri çıkarılır.
 //  - Fiyat geçen soru/cevap ALINMAZ (fiyat her zaman güncel fiyat listesinden verilir).
@@ -138,7 +139,7 @@ export async function rebuildWaMemory(ws: string) {
     const n = await one<any>(`INSERT INTO knowledge_sources(workspace_id,title,kind,raw_text,mime_type) VALUES ($1,$2,'faq',$3,'text/plain') RETURNING id, version`, [ws, WA_MEMORY_TITLE, text]);
     id = n.id; version = n.version;
   }
-  await enqueue('index_source', { sourceId: id }, { workspaceId: ws, key: `index:${id}:${version}` });
+  await queueIndex(ws,id,version);
   return { items: rows.length };
 }
 

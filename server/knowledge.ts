@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { q, one, tx } from './db.js';
+import {randomUUID} from 'node:crypto';
 import { config } from './config.js';
 
 export const ALLOWED_MIME: Record<string, string> = {
@@ -81,10 +82,53 @@ export function chunkText(text: string, max = 900) {
   return chunks;
 }
 
-export async function indexSource(sourceId: string) {
-  const src = await one<any>('SELECT * FROM knowledge_sources WHERE id=$1', [sourceId]);
-  if (!src) return; // silinmiş
-  await q(`UPDATE knowledge_sources SET status='processing', error=NULL WHERE id=$1`, [sourceId]);
+// The source row serializes enqueue, claim and commit. No optional IG migration is needed.
+export async function queueIndex(ws:string,id:string,expected?:number){
+  return tx(async c=>{
+    const source=(await c.query(`SELECT version FROM knowledge_sources
+      WHERE workspace_id=$1 AND id=$2 FOR UPDATE`,[ws,id])).rows[0];
+    if(!source||expected!==undefined&&source.version!==expected)return false;
+    const operation=randomUUID();
+    const payload={sourceId:id,workspace:ws,version:source.version,operation};
+    await c.query("UPDATE knowledge_sources SET status='queued' WHERE workspace_id=$1 AND id=$2",[ws,id]);
+    await c.query(`INSERT INTO jobs(type,workspace_id,payload,idempotency_key)
+      VALUES('index_source',$1,$2,$3)`,[ws,payload,'index:'+id+':'+source.version+':'+operation]);
+    return true;
+  });
+}
+
+type IndexJob={id:number;workspace_id:string;attempts:number;idempotency_key:string};
+type IndexInput={sourceId:string;workspace?:string;version?:number;operation?:string;worker:string};
+export async function indexSource(p:IndexInput,job:IndexJob){
+  const {sourceId,worker}=p,ws=job.workspace_id;
+  const legacy=p.operation===undefined&&p.workspace===undefined&&p.version===undefined;
+  const prefix='index:'+sourceId+':';
+  const suffix=job.idempotency_key?.startsWith(prefix)?job.idempotency_key.slice(prefix.length):'';
+  const version=legacy&&/^\d+(?::\d+)?$/.test(suffix)?Number(suffix.split(':')[0]):p.version;
+  if(!ws||!worker||!sourceId||!version||!Number.isSafeInteger(version)||version<1||
+    (!legacy&&(!p.operation||p.workspace!==ws||suffix!==version+':'+p.operation)))throw Error('INDEX_OWNER');
+  // Always take a fresh snapshot after the source lock, including on failure.
+  async function owns(c:import('pg').PoolClient){
+    const src=(await c.query(`SELECT workspace_id,version,storage_key,file_name,raw_text,status
+      FROM knowledge_sources WHERE id=$1 AND workspace_id=$2 AND version=$3 FOR UPDATE`,[sourceId,ws,version])).rows[0];
+    if(!src)return null;
+    const lock=await c.query(`SELECT 1 FROM jobs j WHERE j.id=$1 AND j.workspace_id=$2::uuid AND j.type='index_source'
+      AND j.locked_at>clock_timestamp()-interval '20 minutes'
+      AND j.attempts=$3 AND j.status='running' AND j.payload->>'worker'=$4 AND j.payload->>'sourceId'=$5
+      AND (j.payload->>'operation') IS NOT DISTINCT FROM $6::text AND j.idempotency_key=$7
+      AND ($6::text IS NULL OR (j.payload->>'workspace'=$2::uuid::text AND j.payload->>'version'=$8::text))
+      AND NOT EXISTS(SELECT 1 FROM jobs newer WHERE newer.workspace_id=$2 AND newer.type='index_source'
+        AND newer.payload->>'sourceId'=$5 AND newer.id>j.id) FOR SHARE`,
+      [job.id,ws,job.attempts,worker,sourceId,p.operation??null,job.idempotency_key,version]);
+    return lock.rowCount===1?src:null;
+  }
+  const src=await tx(async c=>{
+    const row=await owns(c);
+    if(!row||!['queued','processing','failed'].includes(row.status))return null;
+    await c.query("UPDATE knowledge_sources SET status='processing',error=NULL WHERE id=$1 AND workspace_id=$2 AND version=$3",[sourceId,ws,version]);
+    return row;
+  });
+  if(!src)return;
   try {
     let text = src.raw_text as string | null;
     if (src.storage_key) {
@@ -93,12 +137,12 @@ export async function indexSource(sourceId: string) {
     }
     if (!text || !text.trim()) throw new Error('Belgeden okunabilir metin çıkarılamadı (taranmış görüntü PDF olabilir).');
     const chunks = chunkText(text);
+    if(!chunks.length)throw Error('Belgede indekslenebilir bölüm yok.');
     await tx(async (c) => {
-      // Kaynak bu sırada silindiyse işlem yapma
-      const still = await c.query('SELECT version FROM knowledge_sources WHERE id=$1 FOR UPDATE', [sourceId]);
-      if (!still.rowCount) return;
-      const version = still.rows[0].version;
-      await c.query('DELETE FROM knowledge_chunks WHERE source_id=$1', [sourceId]);
+      // Never relabel a completed extraction with the version of a later edit.
+      const still=await owns(c);
+      if(!still||still.status!=='processing'||still.storage_key!==src.storage_key||still.raw_text!==src.raw_text)return;
+      await c.query('DELETE FROM knowledge_chunks WHERE source_id=$1 AND workspace_id=$2', [sourceId,ws]);
       for (let i = 0; i < chunks.length; i++) {
         await c.query(
           `INSERT INTO knowledge_chunks(workspace_id,source_id,source_version,idx,section,content,tsv)
@@ -106,10 +150,15 @@ export async function indexSource(sourceId: string) {
           [src.workspace_id, sourceId, version, i, chunks[i].section, chunks[i].content],
         );
       }
-      await c.query(`UPDATE knowledge_sources SET status='ready', raw_text=$2, updated_at=now() WHERE id=$1`, [sourceId, text.slice(0, 500000)]);
+      await c.query(`UPDATE knowledge_sources SET status='ready', raw_text=CASE WHEN storage_key IS NULL THEN raw_text ELSE $2 END, updated_at=clock_timestamp() WHERE id=$1 AND workspace_id=$3 AND version=$4`, [sourceId, text.slice(0, 500000),ws,version]);
     });
   } catch (e: any) {
-    await q(`UPDATE knowledge_sources SET status='failed', error=$2 WHERE id=$1`, [sourceId, String(e.message ?? e).slice(0, 500)]);
+    await tx(async c=>{
+      const still=await owns(c);
+      if(still?.status==='processing'&&still.storage_key===src.storage_key&&still.raw_text===src.raw_text)
+        await c.query("UPDATE knowledge_sources SET status='failed',error=$2 WHERE id=$1 AND workspace_id=$3 AND version=$4 AND status='processing'",
+          [sourceId,String(e.message??e).slice(0,500),ws,version]);
+    });
     throw e;
   }
 }

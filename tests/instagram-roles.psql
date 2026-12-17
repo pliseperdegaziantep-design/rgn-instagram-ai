@@ -1,0 +1,146 @@
+-- DRAFT ONLY. No default entry from any runner. Requires a disposable, independently isolated
+-- cluster provisioned with 044, synthetic fixture UUIDs ws, author, approver, witness (three
+-- distinct admins), and a test controller able to assume the four pre-existing separate roles.
+-- The name check is a tripwire only. Sequences can advance even on rollback. Discard cluster.
+\set ON_ERROR_STOP on
+BEGIN;
+DO $$ BEGIN
+ IF current_database() !~ '^synthetic_ig_[a-f0-9]{24}$' OR inet_server_addr() IS NOT NULL THEN
+   RAISE EXCEPTION 'Disposable Unix-only test fixture required';
+ END IF;
+END; $$;
+SET LOCAL search_path=pg_catalog,public,pg_temp;
+SET LOCAL lock_timeout='1s';
+SELECT app::regrole::text AS runtime, verifier::regrole::text AS verifier, settler::regrole::text AS settler
+ FROM ig_guard.roles WHERE singleton \gset
+SELECT 1/((ig_guard.ready(:'runtime'::regrole::oid) IS TRUE)::int);
+SELECT 1/((count(*)=3)::int) FROM public.memberships WHERE workspace_id=:'ws'
+ AND user_id IN (:'author',:'approver',:'witness') AND role='admin';
+-- Schema drift in this transaction only. No row conversion.
+SAVEPOINT drift;
+ALTER TABLE public.ig_dispatch RENAME COLUMN receipt TO fixture_missing;
+SELECT 1/((ig_guard.ready(:'runtime'::regrole::oid) IS FALSE)::int);
+ROLLBACK TO drift;
+ALTER INDEX public.ig_one_pending RENAME TO fixture_missing;
+SELECT 1/((ig_guard.ready(:'runtime'::regrole::oid) IS FALSE)::int);
+ROLLBACK TO drift;
+ALTER TABLE public.content_ideas RENAME CONSTRAINT ig_parent_ws TO fixture_missing;
+SELECT 1/((ig_guard.ready(:'runtime'::regrole::oid) IS FALSE)::int);
+ROLLBACK TO drift;
+-- These are fixture-only permission mutations inside the rollback scope.
+GRANT UPDATE(state) ON public.ig_dispatch TO :"runtime";
+SELECT 1/((ig_guard.ready(:'runtime'::regrole::oid) IS FALSE)::int);
+ROLLBACK TO drift;
+GRANT :"verifier" TO :"runtime";
+SELECT 1/((ig_guard.ready(:'runtime'::regrole::oid) IS FALSE)::int);
+ROLLBACK TO drift;
+SELECT gen_random_uuid() AS run,gen_random_uuid() AS worker \gset
+INSERT INTO public.content_idea_runs(workspace_id,id,ig_request,ig_operator,ig_attempt,ig_input)
+ VALUES(:'ws',:'run',gen_random_uuid(),:'author',1,'{}');
+INSERT INTO public.jobs(workspace_id,type,payload,status,attempts,idempotency_key,locked_at)
+ VALUES(:'ws','ig_method_11',jsonb_build_object('ws',:'ws','run',:'run','attempt',1,'worker',:'worker'),
+ 'running',1,'ig11:'||:'ws'||':'||:'run'||':1',clock_timestamp()) RETURNING id AS jid \gset
+SET LOCAL ROLE :"runtime";
+DO $$ BEGIN
+ BEGIN
+   UPDATE public.ig_dispatch SET state='reconciled' WHERE false;
+   RAISE EXCEPTION 'runtime can write dispatch';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN
+   INSERT INTO public.ig_clearance DEFAULT VALUES;
+   RAISE EXCEPTION 'runtime can attest';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END; $$;
+SELECT 1/((ig_guard.begin_call(:'ws',:'run',1,:'worker',1,'{}') IS TRUE)::int);
+SELECT ig_guard.permit(:'ws',:'run',1,:'worker',1) AS token \gset
+SELECT 1/((ig_guard.permit(:'ws',:'run',1,:'worker',1) IS NULL)::int);
+SAVEPOINT answer;
+SELECT 1/((ig_guard.answer(:'ws',:'run',1,:'worker',1,:'token',
+ jsonb_build_object('input',repeat('a',64),'drafts','[]'::jsonb,'model','synthetic','provider','openai'),
+ 'openai',:'run','synthetic',2,1,0.05)='answered')::int);
+SELECT encode(packet_hash,'hex') AS h FROM public.ig_dispatch WHERE workspace_id=:'ws' AND run_id=:'run' \gset
+SELECT 1/((ig_guard.consume(:'ws',:'run',1,repeat('0',64),NULL,:'worker',1,NULL) IS FALSE)::int);
+SELECT 1/((ig_guard.consume(:'ws',:'run',1,:'h',NULL,:'worker',1,NULL) IS TRUE)::int);
+SELECT 1/((ig_guard.consume(:'ws',:'run',1,:'h',NULL,:'worker',1,NULL) IS FALSE)::int);
+ROLLBACK TO answer;
+RESET ROLE;
+UPDATE public.jobs SET attempts=2,status='done',payload=payload||jsonb_build_object('worker',gen_random_uuid()) WHERE id=:jid;
+SET LOCAL ROLE :"runtime";
+SELECT 1/((ig_guard.settle(:'ws',:'run',1,:'approver') IS FALSE)::int);
+SELECT 1/((ig_guard.can_pay(:'ws',:'run') IS FALSE)::int);
+RESET ROLE;
+SET LOCAL ROLE :"verifier";
+DO $$ BEGIN
+ BEGIN
+   INSERT INTO public.ig_clearance DEFAULT VALUES;
+   RAISE EXCEPTION 'verifier can settle';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END; $$;
+RESET ROLE;
+SET LOCAL ROLE :"settler";
+DO $$ BEGIN
+ BEGIN
+   INSERT INTO public.ig_claim_evidence DEFAULT VALUES;
+   RAISE EXCEPTION 'settler can attest claims';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END; $$;
+-- A mismatched worker, workspace or attempt must hit a real FK, not a mock predicate.
+SELECT set_config('fixture.run',:'run',true),set_config('fixture.witness',:'witness',true);
+DO $$
+DECLARE i int;
+BEGIN
+ FOR i IN 1..3 LOOP
+   BEGIN
+     INSERT INTO public.ig_clearance(workspace_id,run_id,attempt,started_at,worker,generation,
+       stopped_at,provider_terminal_at,verified_at,outcome,verified_by,evidence_digest)
+     SELECT CASE WHEN i=1 THEN gen_random_uuid() ELSE workspace_id END,run_id,
+       CASE WHEN i=2 THEN attempt+1 ELSE attempt END,started_at,
+       CASE WHEN i=3 THEN gen_random_uuid() ELSE worker END,generation,
+       statement_timestamp(),statement_timestamp(),clock_timestamp(),'not_processed',
+       current_setting('fixture.witness')::uuid,repeat('b',64)
+     FROM public.ig_dispatch WHERE run_id=current_setting('fixture.run')::uuid;
+     RAISE EXCEPTION 'mismatched evidence accepted';
+   EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+ END LOOP;
+END; $$;
+SAVEPOINT proof;
+INSERT INTO public.ig_clearance(workspace_id,run_id,attempt,started_at,worker,generation,stopped_at,
+ provider_terminal_at,verified_at,outcome,verified_by,evidence_digest)
+ SELECT workspace_id,run_id,attempt,started_at,worker,generation,statement_timestamp(),statement_timestamp(),
+ clock_timestamp(),'not_processed',:'witness',repeat('c',64) FROM public.ig_dispatch WHERE run_id=:'run';
+RESET ROLE;
+SET LOCAL ROLE :"runtime";
+SELECT 1/((ig_guard.settle(:'ws',:'run',1,:'approver') IS TRUE)::int);
+SELECT 1/((ig_guard.can_pay(:'ws',:'run') IS TRUE)::int);
+ROLLBACK TO proof;
+INSERT INTO public.ig_clearance(workspace_id,run_id,attempt,started_at,worker,generation,stopped_at,
+ provider_terminal_at,verified_at,outcome,verified_by,evidence_digest)
+ SELECT workspace_id,run_id,attempt,started_at,worker,generation,statement_timestamp(),statement_timestamp(),
+ clock_timestamp(),'settled_no_replay',:'witness',repeat('c',64) FROM public.ig_dispatch WHERE run_id=:'run';
+RESET ROLE;
+SET LOCAL ROLE :"runtime";
+SELECT 1/((ig_guard.settle(:'ws',:'run',1,:'approver') IS TRUE)::int);
+SELECT 1/((ig_guard.can_pay(:'ws',:'run') IS FALSE)::int);
+SELECT 1/((count(*)=1)::int) FROM public.ig_dispatch WHERE run_id=:'run' AND finance='needs_review';
+ROLLBACK TO proof;
+INSERT INTO public.ig_clearance(workspace_id,run_id,attempt,started_at,worker,generation,stopped_at,
+ provider_terminal_at,verified_at,outcome,verified_by,evidence_digest)
+ SELECT workspace_id,run_id,attempt,started_at,worker,generation,statement_timestamp(),statement_timestamp(),
+ clock_timestamp(),'not_processed',operator_id,repeat('c',64) FROM public.ig_dispatch WHERE run_id=:'run';
+RESET ROLE;
+SET LOCAL ROLE :"runtime";
+SELECT 1/((ig_guard.settle(:'ws',:'run',1,:'approver') IS FALSE)::int);
+ROLLBACK TO proof;
+INSERT INTO public.ig_clearance(workspace_id,run_id,attempt,started_at,worker,generation,stopped_at,
+ provider_terminal_at,verified_at,outcome,verified_by,evidence_digest,provider,request_ref,model,input_tokens,output_tokens,cost)
+ SELECT workspace_id,run_id,attempt,started_at,worker,generation,statement_timestamp(),statement_timestamp(),
+ clock_timestamp(),'settled_no_replay',:'witness',repeat('d',64),'openai',:'run','synthetic',2,1,0.05
+ FROM public.ig_dispatch WHERE run_id=:'run';
+RESET ROLE;
+SET LOCAL ROLE :"runtime";
+SELECT 1/((ig_guard.settle(:'ws',:'run',1,:'approver') IS TRUE)::int);
+SELECT 1/((ig_guard.settle(:'ws',:'run',1,:'approver') IS FALSE)::int);
+SELECT 1/((ig_guard.can_pay(:'ws',:'run') IS FALSE)::int);
+RESET ROLE;
+SELECT 1/((count(*)=1 AND sum(cost_usd)=0.05)::int) FROM public.usage_events WHERE provider_request_id=:'run';
+ROLLBACK;

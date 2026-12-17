@@ -1,3 +1,4 @@
+import {queueIndex} from './knowledge.js';
 // Yorum soru-cevap hafızası: yorumlarda sorulan sorular ve gerçekten gönderilmiş cevaplar marka hafızasına yazılır.
 // Fiyat içeren soru ve cevaplar ALINMAZ (fiyat her zaman güncel fiyat listesinden verilir). Kullanıcı adı saklanmaz.
 import { q, one } from './db.js';
@@ -51,7 +52,7 @@ export async function buildQaMemory(ws: string) {
     const n = await one<any>(`INSERT INTO knowledge_sources(workspace_id,title,kind,raw_text,mime_type) VALUES ($1,$2,'faq',$3,'text/plain') RETURNING id, version`, [ws, TITLE, text]);
     id = n.id; version = n.version;
   }
-  await enqueue('index_source', { sourceId: id }, { workspaceId: ws, key: `index:${id}:${version}` });
+  await queueIndex(ws,id,version);
   return { pairs: pairs.length, skippedPrice };
 }
 

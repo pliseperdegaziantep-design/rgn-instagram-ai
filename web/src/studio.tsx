@@ -4,6 +4,8 @@ import React, { useMemo, useState } from 'react';
 import { api, useApi, usePoll, go, useToast, fmtDate } from './lib';
 import { useApp } from './main';
 import { PageHead, Loading, ErrorBox, Status } from './ui';
+import { InstagramMethod, InstagramDates, useInstagram } from './ig-studio';
+import { PpgDirector } from './ppg-director';
 import { HookLibrary, ScoreDot } from './hooklib';
 
 const TZ = 'Europe/Istanbul';
@@ -15,10 +17,10 @@ const TYPE_LABEL: Record<string, string> = { merak: 'Merak', sonuc: 'Sonuç', pr
 function kindOf(title: string) {
   if (/^Deney/i.test(title)) return 'deney';
   if (/^En çok sorulan/i.test(title)) return 'sss';
-  if (/^(Kanıtlı|Tutmuş)/i.test(title)) return 'kanitli';
+  if (/^(Kanıtlı|Tutmuş|Referanslı)/i.test(title)) return 'kanitli';
   return 'diger';
 }
-const cleanTitle = (t: string) => t.replace(/^(Kanıtlı|Tutmuş|Deney|En çok sorulan)\s*·\s*(Hafta \d+\s*·\s*)?(\d+\s*·\s*)?/i, '');
+const cleanTitle = (t: string) => t.replace(/^(Kanıtlı|Tutmuş|Referanslı|Deney|En çok sorulan)\s*·\s*(Hafta \d+\s*·\s*)?(\d+\s*·\s*)?/i, '');
 
 function nextSlot(taken: Set<string>) {
   // Takvimde boş olan ilk gün, 19:00 (yarından başlayarak)
@@ -67,7 +69,11 @@ export function ContentStudio() {
   const week = upcoming.filter((c) => new Date(c.scheduled_at).getTime() < now + 7 * 864e5).length;
   const needVideo = upcoming.filter((c) => !c.has_media).length;
   const pub30 = items.filter((c) => c.status === 'published' && now - new Date(c.updated_at).getTime() < 30 * 864e5).length;
-  const allNew = (ideas.data?.items ?? []).filter((i: any) => i.status === 'new');
+  const ppg = ideas.data?.ppg === true;
+  const ig = useInstagram(ppg);
+  const pending = (ideas.data?.items ?? []).filter((i: any) => i.status === 'new');
+  const plans = pending.filter((i: any) => i.source === 'ppg_v1');
+  const allNew = pending.filter((i: any) => i.source !== 'ppg_v1');
   const sssCount = allNew.filter((i: any) => i.kind === 'sss').length;
   const newIdeas = filter === 'sss' ? allNew.filter((i: any) => i.kind === 'sss') : allNew;
   const doneIdeas = (ideas.data?.items ?? []).filter((i: any) => i.status === 'scheduled');
@@ -76,15 +82,15 @@ export function ContentStudio() {
     setBusy('gen');
     try {
       await api('/api/ws/ideas/generate', { method: 'POST', body: { count: 10, ...(note.trim() ? { note: note.trim() } : {}) } });
-      toast('Öneriler hazırlanıyor (1-2 dakika)');
+      toast('Öneriler hazırlanıyor (süre değişebilir)');
       await ideas.reload();
     } catch (e: any) { toast(e.message, 'err'); } finally { setBusy(null); }
   }
-  async function schedule(i: any) {
+  async function schedule(i: any, opening?: number) {
     const local = when[i.id] || nextSlot(taken);
     setBusy(i.id);
     try {
-      await api(`/api/ws/ideas/${i.id}/schedule`, { method: 'POST', body: { local, timezone: TZ } });
+      await api(`/api/ws/ideas/${i.id}/schedule`, { method: 'POST', body: { local, timezone: TZ, opening } });
       toast('Takvime alındı');
       await Promise.all([ideas.reload(), reload()]);
     } catch (e: any) { toast(e.message, 'err'); } finally { setBusy(null); }
@@ -104,22 +110,28 @@ export function ContentStudio() {
 
   return (
     <div className="studio">
-      <PageHead title="İçerik stüdyosu" desc="Kanıtlanmış ve denenecek video önerileri, çekim takvimi ve paylaşım durumu tek yerde.">
-        {can('content.write') && <button className="btn primary" disabled={busy === 'gen' || running} onClick={generate}>{running ? 'Öneriler hazırlanıyor…' : '✦ Yeni öneri üret'}</button>}
+      <PageHead title="İçerik stüdyosu" desc={ppg && ig.data ? "Plise Perde Gaziantep · Fikirden çekim planına" : "Kanıtlanmış ve denenecek video önerileri, çekim takvimi ve paylaşım durumu tek yerde."}>
+        {!ppg && !!ideas.data && can('content.write') && <button className="btn primary" disabled={busy === 'gen' || running} onClick={() => generate()}>{running ? 'Öneriler hazırlanıyor…' : '✦ Yeni öneri üret'}</button>}
       </PageHead>
 
       <div className="st-stats">
         <div className="st-stat c1"><b>{week}</b><span>Bu hafta planlı video</span></div>
         <div className="st-stat c2"><b>{needVideo}</b><span>Çekim / video bekleyen</span></div>
-        <div className="st-stat c3"><b>{newIdeas.length}</b><span>Yeni öneri</span></div>
+        <div className="st-stat c3"><b>{newIdeas.length + (ppg ? plans.length : 0)}</b><span>{ppg?'Bekleyen eski öneri':'Yeni öneri'}</span></div>
         <div className="st-stat c4"><b>{pub30}</b><span>Son 30 günde yayımlanan</span></div>
       </div>
 
+      {ppg && <InstagramMethod ig={ig} />}
+      {ppg && plans.length>0 && <PpgDirector plans={plans} edit={can('content.write')} approve={can('content.approve')}
+        busy={busy}
+        at={id => when[id] || nextSlot(taken)} setAt={(id,date) => setWhen(prev => ({ ...prev, [id]: date }))}
+        schedule={schedule} dismiss={dismiss} />}
+      {ideas.error && <div className="st-alert">Fikirler yüklenemedi. Hesap bağlantısını kontrol edin.</div>}
       <section className="card st-card">
         <div className="row between" style={{ flexWrap: 'wrap', gap: 8 }}>
           <div>
-            <h2>Önerilen videolar</h2>
-            <p className="faint">Hesabının gerçek izlenme verisine ve marka hafızasına göre. <span className="st-pill k">Kanıtlı</span> tutmuş bir videonun geliştirilmiş tekrarı, <span className="st-pill d">Deney</span> tek bir şeyin test edildiği yeni deneme, <span className="st-pill s">En çok sorulan</span> müşterilerin en sık sorduğu sorunun videoyla cevabı.</p>
+            <h2>{ppg ? 'Önceki fikirler ve sık sorulanlar' : 'Önerilen videolar'}</h2>
+            {ppg ? <p className="faint">Eski puan sürümü legacy-unknown. Önceki etiketler güncel doğrulama sayılmaz.</p> : <p className="faint">Hesabının gerçek izlenme verisine ve marka hafızasına göre. <span className="st-pill k">Kanıtlı</span> tutmuş bir videonun geliştirilmiş tekrarı, <span className="st-pill d">Deney</span> tek bir şeyin test edildiği yeni deneme, <span className="st-pill s">En çok sorulan</span> müşterilerin en sık sorduğu sorunun videoyla cevabı.</p>}
             <div className="hk-chips" style={{ marginTop: 6 }}>
               <button className={`hk-chip ${filter === 'hepsi' ? 'on' : ''}`} onClick={() => setFilter('hepsi')}>Tümü ({allNew.length})</button>
               <button className={`hk-chip ${filter === 'sss' ? 'on' : ''}`} onClick={() => setFilter('sss')}>En çok sorulan ({sssCount})</button>
@@ -127,17 +139,19 @@ export function ContentStudio() {
           </div>
           {can('content.write') && (
             <div className="row" style={{ gap: 6 }}>
-              <input className="input" style={{ minWidth: 220 }} placeholder="İsteğe bağlı not (ör. kış, kiracı, Honeycomp)" value={note} onChange={(e) => setNote(e.target.value)} />
+              {!ppg && <input className="input" style={{ minWidth: 220 }} placeholder="İsteğe bağlı not (ör. kış, kiracı, Honeycomp)" value={note} onChange={(e) => setNote(e.target.value)} />}
               <button className="btn sm" disabled={busy === 'faq' || faqRunning} onClick={refreshFaq} title="Son 30/90 günde en çok sorulan sorulardan (fiyat soruları hariç) öneri üretir. Haftada bir kendiliğinden yenilenir.">{faqRunning ? 'Sorular taranıyor…' : '↻ En çok sorulan · Yenile'}</button>
             </div>
           )}
         </div>
         {ideas.data?.run?.status === 'failed' && <div className="st-alert">Son öneri üretimi başarısız oldu: {ideas.data.run.error}</div>}
-        {running && <div className="st-alert info">Öneriler hazırlanıyor… Reels verisi ve marka hafızası okunuyor, 1-2 dakika sürer.</div>}
+      {ideas.data?.run?.status === `done` && ideas.data?.run?.error && <div className={`st-alert`}>Son üretim kısmen tamamlandı; bazı öneriler eksik olabilir.</div>}
+
+        {running && <div className="st-alert info">Öneriler hazırlanıyor… Reels verisi ve marka hafızası okunuyor, süre değişebilir.</div>}
         {faqRunning && <div className="st-alert info">En çok sorulan sorular kümeleniyor ve öneri kartları hazırlanıyor…</div>}
         {faq.data?.run?.status === 'failed' && <div className="st-alert">En çok sorulan taraması başarısız oldu: {faq.data.run.error}</div>}
         {ideas.loading && !ideas.data ? <Loading rows={3} /> : !newIdeas.length ? (
-          <div className="st-empty">{filter === 'sss' ? <>“En çok sorulan” öneri yok. <b>↻ En çok sorulan · Yenile</b>'ye basın; en az iki kez sorulmuş sorular kart olur.</> : <>Bekleyen öneri yok. <b>✦ Yeni öneri üret</b>'e basın; 10 video önerisi tablo olarak gelir.</>}</div>
+          <div className="st-empty">{filter === 'sss' ? <>“En çok sorulan” öneri yok. <b>↻ En çok sorulan · Yenile</b>'ye basın; en az iki kez sorulmuş sorular kart olur.</> : ppg ? 'Bekleyen eski öneri yok.' : <>Bekleyen öneri yok. <b>✦ Yeni öneri üret</b>'e basın; 10 video önerisi tablo olarak gelir.</>}</div>
         ) : (
           <div className="st-table-wrap">
             <table className="t st-table">
@@ -149,7 +163,7 @@ export function ContentStudio() {
                       <td><span className={`st-pill ${(KIND[i.kind] ?? KIND.kanitli)[1]}`}>{(KIND[i.kind] ?? KIND.kanitli)[0]}</span></td>
                       <td><span className="st-score" style={{ ['--p' as any]: `${i.score ?? 50}%` }}>{i.score ?? '–'}</span></td>
                       <td>
-                        <div className="st-topic">{i.topic}</div>
+                        <div className="st-topic">{i.topic}</div>{ppg && <small className="faint">{i.score_version} · Önceki kayıt</small>}
                         {i.kind === 'sss' && i.faq?.question && <div className="st-faq-q">Soru: “{i.faq.question}”</div>}
                         <div className="faint">“{i.hook_a}”{Array.isArray(i.hooks) && i.hooks[0] ? <> <ScoreDot v={i.hooks[0].score} /></> : null}</div>
                         <button className="btn ghost sm" style={{ paddingLeft: 0 }} onClick={() => setOpen(open === i.id ? null : i.id)}>{open === i.id ? 'Detayı gizle ▲' : 'Senaryoyu gör ▼'}</button>
@@ -226,6 +240,8 @@ export function ContentStudio() {
           <h2 style={{ margin: 0 }}>İçerik takvimi</h2>
           <button className="btn sm primary" onClick={() => setAdding(!adding)}>{adding ? 'Vazgeç' : '＋ Takvime ekle'}</button>
         </div>
+        {ppg && <InstagramDates ig={ig} />}
+        {ppg && <h4>Mevcut çok platformlu video planları</h4>}
         <p className="faint">Videoyu karta yükleyin: planlanan saatte <b>TikTok, YouTube ve Threads</b>'e RGN AI gönderir; <b>Instagram'ı siz paylaşırsınız</b> (saati gelince bildirim ve açıklama metni gelir, Facebook'a Instagram kendisi aktarır). Günde en fazla 1 video. Her videonun ilk karesi <b>ürün hareketi</b> olsun; sonuçlar <a href="#/karne">Karne</a> sayfasında.</p>
         {adding && <AddForm taken={taken} done={() => { setAdding(false); reload(); }} />}
         {loading && !list ? <Loading rows={4} /> : error ? <ErrorBox error={error} retry={reload} /> : !groups.length ? (
@@ -317,7 +333,7 @@ function CalItem({ c, onChange }: { c: any; onChange: () => void }) {
       <span className="st-time">{hm(c.scheduled_at)}</span>
       <a className="st-it-title" href={`#/icerik/${c.id}`}>{cleanTitle(c.title)}<span className="faint" style={{ fontWeight: 400 }}> · senaryoyu aç →</span></a>
       <span className="st-tags">
-        <span className={`st-pill ${KIND[kd]?.[1] ?? 'o'}`}>{KIND[kd]?.[0] ?? 'İçerik'}</span>
+        <span className={`st-pill ${KIND[kd]?.[1] ?? 'o'}`}>{/^Referanslı/.test(c.title) ? 'Referanslı' : KIND[kd]?.[0] ?? 'İçerik'}</span>
         <span className={`st-pill ${c.has_media ? 'a' : 'wait'}`} title="TikTok, YouTube ve Threads'e RGN AI gönderir; Instagram'ı siz paylaşırsınız">{c.has_media ? 'Video ✓' : 'Video bekliyor'}</span>
         {c.has_seo && <span className="st-pill seo">SEO hazır</span>}
         {c.trial && c.trial_status && <span className={`st-pill ${TRIAL[c.trial_status]?.[1] ?? 'tr'}`} title={trialTip(c)}>{TRIAL[c.trial_status]?.[0] ?? 'Deneme'}</span>}

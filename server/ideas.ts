@@ -1,15 +1,20 @@
+import {isLegacyRun,isLegacyIdea,legacyRunSql} from './ig-schema.js';
 // İçerik önerileri (Ferhat'ın talebi, 21.11.2026): hesabın gerçek Reels verisine ve marka hafızasına göre
 // "kanıtlanmış" (tutmuş videonun geliştirilmiş tekrarı) ve "denenecek" (tek değişkenli deney) video fikirleri.
 // Öneriler tablo halinde gösterilir; kullanıcı beğendiğini tarih seçip takvime alır (otomatik takvime yazılmaz).
+import { ppgEnabled, generatePpg, studioProfile } from './ppg-generate.js';
+import { registerInstagramMethod } from './ig-api.js';
+import { displayIdea } from './ppg-series.js';
+import { GOALS, chooseOpening, ppgScript, type Goal } from './ppg-studio.js';
 import { SKOOL_RULES } from './skool.js';
 import { hookLesson } from './karne.js';
 import { assertAiAllowed } from './aigate.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { q, one } from './db.js';
+import { q, one, tx } from './db.js';
 import { wsAuth, bad, notFound, idParam } from './http.js';
 import { audit } from './settings.js';
-import { enqueue, registerJob } from './jobs.js';
+import { registerJob } from './jobs.js';
 import { chat, costUsd } from './ai/provider.js';
 import { zonedToUtc } from './time.js';
 import { CAPTION_MARK } from './caption.js';
@@ -69,7 +74,7 @@ async function generate(ws: string, runId: string, count: number, note?: string 
     [ws],
   ).catch(() => [] as any[]);
   const cal = await q<any>(`SELECT title FROM content_items WHERE workspace_id=$1 AND scheduled_at > now() - interval '3 days' AND format <> 'reply' ORDER BY scheduled_at LIMIT 40`, [ws]);
-  const recent = await q<any>(`SELECT topic FROM content_ideas WHERE workspace_id=$1 AND created_at > now() - interval '14 days' LIMIT 60`, [ws]);
+  const recent = await q<any>(`SELECT topic FROM content_ideas WHERE workspace_id=$1 AND source IS DISTINCT FROM 'ppg_ig11' AND created_at > now() - interval '14 days' LIMIT 60`, [ws]);
   const capNote = await one<any>(`SELECT caption_note FROM autopost_settings WHERE workspace_id=$1`, [ws]).catch(() => null);
   const lib = await activeHooks(ws).catch(() => [] as any[]);
   const libText = await hookLibraryPrompt(ws).catch(() => '');
@@ -96,14 +101,15 @@ async function generate(ws: string, runId: string, count: number, note?: string 
   let last = '';
   for (const [kind, n] of parts) {
     const ask = `\n\nİstenen: tam ${n} adet "${kind}" öneri. En güçlüden zayıfa sırala. "flow" en fazla 6 kısa adım, her alan kısa ve net olsun.${arr.length ? `\nZaten önerilenler (tekrar etme): ${arr.map((x) => x.topic).join('; ')}` : ''}`;
-    let got: any[] | null = null;
+    let got: any[] | null = null; let retryTruncated = false;
     for (let i = 0; i < 2 && !got; i++) {
-      const r = await chat(SYS, user + ask + (i ? '\n\nÖNEMLİ: Yalnızca JSON dizi döndür, açıklama yazma.' : ''), { maxTokens: 10000 });
+      const r = await chat(SYS, user + ask + (i ? '\n\nÖNEMLİ: Yalnızca JSON dizi döndür, açıklama yazma.' : ''), { maxTokens: 10000 , ...(retryTruncated ? { effort: 'low' as const } : {})});
+      retryTruncated = r.truncated === true;
       await q(`INSERT INTO usage_events(workspace_id,provider,model,input_tokens,output_tokens,cost_usd,provider_request_id,is_mock) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [
         ws, r.provider, r.model, r.inputTokens, r.outputTokens, costUsd(r.inputTokens, r.outputTokens, r.isMock), r.requestId, r.isMock,
       ]).catch(() => {});
       last = `${kind}: ${r.truncated ? 'kesildi' : 'tamam'}, ${r.text.length} karakter, ${r.outputTokens} token: ${r.text.slice(0, 120)}`;
-      got = parse(r.text);
+      got = parse(r.text); if (!got?.length) got = null;
     }
     if (got) arr.push(...got.slice(0, n).map((x) => ({ ...x, kind })));
     else await q(`UPDATE content_idea_runs SET error=coalesce(error,'') || $2 WHERE id=$1`, [runId, last.slice(0, 200) + ' | ']).catch(() => {});
@@ -111,6 +117,8 @@ async function generate(ws: string, runId: string, count: number, note?: string 
   if (!arr?.length) throw new Error('Yapay zekâ önerileri okunamadı: ' + last);
   const bad = /\d[\d.,]*\s*(TL|₺)|honeycomb/i;
   const keep = arr.slice(0, count).filter((x) => !bad.test(JSON.stringify(x)));
+  if (!keep.length) throw new Error('Uygun öneri üretilemedi.');
+  if (keep.length < count) await q("UPDATE content_idea_runs SET error=coalesce(error,'') || $2 WHERE id=$1", [runId, ` ${keep.length}/${count} öneri üretildi.`]);
   // Her öneriye kütüphaneden 3 alternatif kanca: 5×20 puan, 60 altı yeniden yazılır (tek toplu çağrı, sonra kütüphane yedeği)
   const cards = keep.map((x) => ({ topic: String(x.topic ?? ''), hooks: scoreHooks(x.hooks, lib, `${x.topic ?? ''} ${x.flow ?? ''}`, [x.hook_a, x.hook_b].filter(Boolean)) as ScoredHook[] }));
   await rewriteWeak(ws, cards, lib, { ai: await monthlyBudgetOk(ws).catch(() => false) });
@@ -129,18 +137,23 @@ async function generate(ws: string, runId: string, count: number, note?: string 
   return n;
 }
 
-registerJob('ideas_generate', async (p: { workspaceId: string; runId: string; count: number; note?: string }) => {
+registerJob('ideas_generate', async (p: { workspaceId: string; runId: string; count: number; note?: string; ppgGoal?: Goal }) => {
+  const parent=await one(legacyRunSql,[p.workspaceId,p.runId]);
+  if(!isLegacyRun(parent,p.workspaceId,p.runId))return;
   try {
-    const n = await generate(p.workspaceId, p.runId, p.count, p.note);
+    const n = p.ppgGoal
+      ? await generatePpg(p.workspaceId, p.runId, z.enum(GOALS).parse(p.ppgGoal), p.count, p.note)
+      : await generate(p.workspaceId, p.runId, p.count, p.note);
     await q(`UPDATE content_idea_runs SET status='done', finished_at=now() WHERE id=$1`, [p.runId]);
-    await q(`INSERT INTO notifications(workspace_id,kind,title,body,link) VALUES ($1,'ideas',$2,$3,'/icerik')`, [p.workspaceId, `${n} yeni içerik önerisi hazır`, 'İçerik stüdyosunda kanıtlanmış ve denenecek video önerilerini inceleyin.']).catch(() => {});
+    await q(`INSERT INTO notifications(workspace_id,kind,title,body,link) VALUES ($1,'ideas',$2,$3,'/icerik')`, [p.workspaceId, `${n} yeni içerik önerisi hazır`, p.ppgGoal ? 'Çekim planlarını ve alternatif açılışları inceleyin.' : 'İçerik stüdyosunda kanıtlanmış ve denenecek video önerilerini inceleyin.']).catch(() => {});
   } catch (e: any) {
-    await q(`UPDATE content_idea_runs SET status='failed', error=$2, finished_at=now() WHERE id=$1`, [p.runId, String(e?.message ?? e).slice(0, 400)]);
+    await q(`UPDATE content_idea_runs SET status='failed', error=$2, finished_at=now() WHERE id=$1`, [p.runId, p.ppgGoal ? 'Çekim planı oluşturulamadı. YZ bütçesini ve üretim koşullarını kontrol edin.' : String(e?.message ?? e).slice(0, 400)]);
   }
 });
 
 export const kindTitle = (k: string) => (k === 'deney' ? 'Deney' : k === 'sss' ? 'En çok sorulan' : 'Kanıtlı');
 export function scriptBody(i: any) {
+  if (i.source === 'ppg_v1') return ppgScript(i);
   const hooks: any[] = Array.isArray(i.hooks) ? i.hooks : [];
   const d = i.dopamin && typeof i.dopamin === 'object' ? i.dopamin : null;
   const lines = [
@@ -172,48 +185,71 @@ export function scriptBody(i: any) {
 }
 
 export async function registerIdeas(app: FastifyInstance) {
+  registerInstagramMethod(app);
   app.get('/api/ws/ideas', async (req) => {
     const ctx = await wsAuth(req, 'content.read');
-    const run = await one<any>(`SELECT id,status,error,created_at,finished_at FROM content_idea_runs WHERE workspace_id=$1 AND note IS DISTINCT FROM 'sss' ORDER BY created_at DESC LIMIT 1`, [ctx.workspaceId]);
+    const run = await one<any>(`SELECT id,status,error,created_at,finished_at FROM content_idea_runs r WHERE workspace_id=$1 AND (to_jsonb(r)->>'ig_request') IS NULL AND note IS DISTINCT FROM 'sss' ORDER BY created_at DESC LIMIT 1`, [ctx.workspaceId]);
+    const { ppg, accountId } = await studioProfile(ctx.workspaceId);
     const items = await q<any>(
       `SELECT i.*, c.scheduled_at FROM content_ideas i LEFT JOIN content_items c ON c.id=i.content_item_id
-        WHERE i.workspace_id=$1 AND (i.status='new' OR (i.status='scheduled' AND i.created_at > now() - interval '14 days'))
-        ORDER BY (i.status='new') DESC, (i.kind='kanitli') DESC, i.score DESC NULLS LAST, i.created_at DESC LIMIT 60`,
-      [ctx.workspaceId],
+        WHERE i.workspace_id=$1 AND i.source IS DISTINCT FROM 'ppg_ig11' AND (i.status='new' OR (i.status='scheduled' AND i.created_at > now() - interval '14 days'))
+        ORDER BY (i.status='new') DESC, CASE WHEN $2 AND i.source='ppg_v1' THEN i.run_id=$3::uuid ELSE false END DESC NULLS LAST,
+          (i.kind='kanitli') DESC, i.score DESC NULLS LAST, i.created_at DESC LIMIT 60`,
+      [ctx.workspaceId, ppg, run?.id ?? null],
     );
-    return { run, items };
+    return { run, items: ppg ? items.map(i => ({ ...displayIdea(i, ppg), score_version: 'legacy-unknown' })) : items, ppg, ppgMetrics: !!accountId };
   });
   app.post('/api/ws/ideas/generate', async (req) => {
     const ctx = await wsAuth(req, 'content.write');
-    const b = z.object({ count: z.number().int().min(3).max(14).optional(), note: z.string().trim().max(400).optional() }).parse(req.body ?? {});
-    const busy = await one<any>(`SELECT id FROM content_idea_runs WHERE workspace_id=$1 AND status='running' AND created_at > now() - interval '6 minutes'`, [ctx.workspaceId]);
-    if (busy) return { run_id: busy.id, already: true };
-    const r = await one<any>(`INSERT INTO content_idea_runs(workspace_id,note) VALUES ($1,$2) RETURNING id`, [ctx.workspaceId, b.note ?? null]);
-    await enqueue('ideas_generate', { workspaceId: ctx.workspaceId, runId: r.id, count: b.count ?? 10, note: b.note }, { workspaceId: ctx.workspaceId, key: `ideas:${r.id}`, maxAttempts: 1 });
-    await audit({ workspaceId: ctx.workspaceId, userId: ctx.userId, action: 'ideas.generate', targetId: r.id });
-    return { run_id: r.id };
+    const b = z.object({ count: z.number().int().min(3).max(14).optional(), ppgGoal: z.enum(GOALS).optional(), note: z.string().trim().max(400).optional() }).parse(req.body ?? {});
+    const ppg = await ppgEnabled(ctx.workspaceId);
+    if (ppg) throw bad('Yeni Instagram üretimi için İçerik sayfasını yenile.');
+    if (b.ppgGoal && !ppg) throw bad('Plise Perde Gaziantep çalışma alanı doğrulanamadı. Sayfayı yenileyin.');
+    const result = await tx(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`ideas:${ctx.workspaceId}`]);
+      const busy = await client.query(
+        "SELECT r.id FROM content_idea_runs r WHERE r.workspace_id=$1 AND (to_jsonb(r)->>'ig_request') IS NULL AND r.status='running' AND (r.created_at > now() - interval '6 minutes' OR EXISTS (SELECT 1 FROM jobs j WHERE j.idempotency_key='ideas:' || r.id::text AND j.type='ideas_generate' AND j.status IN ('pending','running'))) ORDER BY r.created_at DESC LIMIT 1",
+        [ctx.workspaceId],
+      );
+      if (busy.rows[0]) return { run_id: busy.rows[0].id, already: true };
+      const r = await client.query('INSERT INTO content_idea_runs(workspace_id,note) VALUES ($1,$2) RETURNING id', [ctx.workspaceId, b.note ?? null]);
+      const runId = r.rows[0].id;
+      await client.query(
+        'INSERT INTO jobs(type,payload,workspace_id,idempotency_key,max_attempts,run_after) VALUES ($1,$2,$3,$4,$5,now())',
+        ['ideas_generate', { workspaceId: ctx.workspaceId, runId, count: b.count ?? 10, note: b.note }, ctx.workspaceId, `ideas:${runId}`, 1],
+      );
+      return { run_id: runId };
+    });
+    if (!result.already) await audit({ workspaceId: ctx.workspaceId, userId: ctx.userId, action: 'ideas.generate', targetId: result.run_id });
+    return result;
   });
   app.post('/api/ws/ideas/:id/schedule', async (req) => {
     const ctx = await wsAuth(req, 'content.approve');
-    const b = z.object({ local: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/), timezone: z.string().max(64).optional() }).parse(req.body);
-    const i = await one<any>(`SELECT * FROM content_ideas WHERE id=$1 AND workspace_id=$2`, [idParam(req), ctx.workspaceId]);
-    if (!i) throw notFound();
-    if (i.status === 'scheduled' && i.content_item_id) throw bad('Bu öneri zaten takvimde.');
+    const b = z.object({ local: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/), timezone: z.string().max(64).optional(), opening: z.number().int().min(0).max(2).optional() }).parse(req.body);
+    const row = await one<any>(`SELECT * FROM content_ideas WHERE id=$1 AND workspace_id=$2`, [idParam(req), ctx.workspaceId]);
+    if (!isLegacyIdea(row)) throw notFound();
+    if (row.status === 'scheduled' && row.content_item_id) throw bad('Bu öneri zaten takvimde.');
     const at = zonedToUtc(b.local, b.timezone ?? ctx.timezone ?? 'Europe/Istanbul');
     if (new Date(at).getTime() < Date.now() - 60000) throw bad('Geçmiş bir tarih seçtiniz.');
-    const title = `${kindTitle(i.kind)} · ${i.topic}`.slice(0, 200);
+    const isPpg = row.source === 'ppg_v1';
+    const ppg = await ppgEnabled(ctx.workspaceId);
+    if (isPpg && !ppg) throw bad('Plise Perde Gaziantep çalışma alanı doğrulanamadı.');
+    if (ppg && row.status !== 'new') throw bad('Bu öneri artık etkin değil.');
+    const i = displayIdea(row, ppg);
+    const body = scriptBody(isPpg ? chooseOpening(i, b.opening ?? 0) : i);
+    const title = `${isPpg && i.kind === 'kanitli' ? 'Referanslı' : kindTitle(i.kind)} · ${i.topic}`.slice(0, 200);
     const c = await one<any>(
-      `INSERT INTO content_items(workspace_id,title,format,channel,status,body,scheduled_at,created_by,auto_publish,goal) VALUES ($1,$2,'reels_script','instagram','approved',$3,$4,$5,true,$6) RETURNING id`,
-      [ctx.workspaceId, title, scriptBody(i), at, ctx.userId, i.why ?? null],
+      `INSERT INTO content_items(workspace_id,title,format,channel,status,body,scheduled_at,created_by,auto_publish,goal) VALUES ($1,$2,'reels_script','instagram','approved',$3,$4,$5,$6,$7) RETURNING id`,
+      [ctx.workspaceId, title, body, at, ctx.userId, !isPpg, i.why ?? null],
     );
-    await q(`INSERT INTO content_versions(workspace_id,content_item_id,version,title,body,edited_by) VALUES ($1,$2,1,$3,$4,$5)`, [ctx.workspaceId, c.id, title, scriptBody(i), ctx.userId]).catch(() => {});
+    await q(`INSERT INTO content_versions(workspace_id,content_item_id,version,title,body,edited_by) VALUES ($1,$2,1,$3,$4,$5)`, [ctx.workspaceId, c.id, title, body, ctx.userId]).catch(() => {});
     await q(`UPDATE content_ideas SET status='scheduled', content_item_id=$2 WHERE id=$1`, [i.id, c.id]);
     await audit({ workspaceId: ctx.workspaceId, userId: ctx.userId, action: 'ideas.schedule', targetId: i.id, meta: { content_id: c.id, at } });
     return { content_id: c.id, scheduled_at: at };
   });
   app.post('/api/ws/ideas/:id/dismiss', async (req) => {
     const ctx = await wsAuth(req, 'content.write');
-    const r = await one(`UPDATE content_ideas SET status='dismissed' WHERE id=$1 AND workspace_id=$2 AND status='new' RETURNING id`, [idParam(req), ctx.workspaceId]);
+    const r = await one(`UPDATE content_ideas SET status='dismissed' WHERE id=$1 AND workspace_id=$2 AND source IS DISTINCT FROM 'ppg_ig11' AND status='new' RETURNING id`, [idParam(req), ctx.workspaceId]);
     if (!r) throw notFound();
     return { ok: true };
   });

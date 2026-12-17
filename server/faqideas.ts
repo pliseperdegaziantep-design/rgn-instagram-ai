@@ -1,3 +1,4 @@
+import {isLegacyRun,legacyRunSql} from './ig-schema.js';
 // "En çok sorulan" içerik fikirleri (Ferhat, 15.12.2026): müşterilerin en sık sorduğu sorulardan video önerisi.
 // Kaynak: tüm kanallardaki gelen mesajlar (Instagram/Facebook/Threads/YouTube yorumları, DM, pazaryeri soruları,
 // WhatsApp — kanal adı ne olursa olsun conversations/messages üzerinden otomatik dahil) + site sohbeti (chat_sessions).
@@ -267,6 +268,7 @@ export async function generateFaqIdeas(ws: string, runId: string | null, opts: {
 }
 
 registerJob('faq_ideas', async (p: { workspaceId: string; runId?: string }) => {
+  if(p.runId&&!isLegacyRun(await one(legacyRunSql,[p.workspaceId,p.runId]),p.workspaceId,p.runId))return;
   try {
     const r = await generateFaqIdeas(p.workspaceId, p.runId ?? null);
     if (p.runId) await q(`UPDATE content_idea_runs SET status='done', finished_at=now() WHERE id=$1`, [p.runId]);

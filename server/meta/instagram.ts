@@ -561,6 +561,15 @@ registerJob('ig_comments_poll', async () => {
 
 /** Yeni yorum: gelen kutusuna düşür, yanıt taslağı hazırlat ve (açıksa) hemen otomatik yanıtla. Yoklama ve webhook aynı yolu kullanır. */
 async function handleNewComment(a: any, cm: any, m: any) {
+  // Yeniden görülen, zaten yanıtlanmış yorumları tekrar işleme.
+  const alreadyReplied = await one(
+    `SELECT 1 FROM conversations v JOIN messages m ON m.conversation_id=v.id
+     WHERE v.workspace_id=$1 AND v.channel='instagram_comment' AND v.external_thread_id=$2
+       AND m.workspace_id=$1 AND m.direction='out'
+       AND m.delivery_status IN ('sent','manual_sent','queued','delivered','read') LIMIT 1`,
+    [a.workspace_id, `comment:${cm.id}`]
+  );
+  if (alreadyReplied) return;
         const user = cm.username ?? cm.from?.username ?? 'Instagram kullanıcısı';
         const convId = await upsertThread(a, 'instagram_comment', `comment:${cm.id}`, `@${user}`, cm.text ?? '', cm.id, { media_id: m.id, comment_id: cm.id, igsid: cm.from?.id, permalink: m.permalink, post_caption: String(m.caption ?? '').slice(0, 200) });
         // Anahtar kelime (ör. "ÖLÇÜ"): yapay zekâ taslağı beklenmeden DM ile link + kısa yorum yanıtı

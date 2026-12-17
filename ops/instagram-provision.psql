@@ -1,0 +1,71 @@
+\set ON_ERROR_STOP on
+-- Offline DBA template. Requires reviewed, existing distinct roles. No login creation.
+BEGIN;
+SET LOCAL search_path = public, pg_temp;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '60s';
+SELECT pg_advisory_xact_lock(hashtextextended('rgn:ig:schema',0));
+SELECT current_user<>:'runtime' AND current_user<>:'verifier' AND current_user<>:'settler'
+  AND :'settler' NOT IN (:'runtime',:'verifier')
+  AND NOT pg_has_role(:'runtime'::name,:'settler'::name,'MEMBER')
+  AND NOT pg_has_role(:'verifier'::name,:'settler'::name,'MEMBER')
+  AND NOT pg_has_role(:'settler'::name,:'verifier'::name,'MEMBER')
+  AND NOT pg_has_role(:'verifier'::name,current_user,'MEMBER')
+  AND NOT pg_has_role(:'settler'::name,current_user,'MEMBER')
+  AND :'runtime'<>:'verifier' AND NOT pg_has_role(:'runtime'::name,current_user,'MEMBER')
+  AND NOT pg_has_role(:'runtime'::name,:'verifier'::name,'MEMBER')
+  AND NOT has_schema_privilege(:'runtime','public','CREATE')
+  AND NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname IN (:'runtime',:'verifier',:'settler')
+      AND (rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls))
+  AND EXISTS(SELECT 1 FROM public.schema_migrations WHERE name='040_plisa_chat_sync.sql') AS eligible \gset
+\if :eligible
+\else
+  DO $$ BEGIN RAISE EXCEPTION 'Instagram role or baseline prerequisite failed'; END $$;
+\endif
+SELECT NOT EXISTS(SELECT 1 FROM public.schema_migrations WHERE name='041_instagram_method.sql') AS apply41,
+       NOT EXISTS(SELECT 1 FROM public.schema_migrations WHERE name='042_ig_review.sql') AS apply42,
+       NOT EXISTS(SELECT 1 FROM public.schema_migrations WHERE name='043_ig_recovery.sql') AS apply43 \gset
+\if :apply41
+  \ir ../migrations/041_instagram_method.sql
+  INSERT INTO public.schema_migrations(name) VALUES ('041_instagram_method.sql');
+\endif
+\if :apply42
+  \ir ../migrations/042_ig_review.sql
+  INSERT INTO public.schema_migrations(name) VALUES ('042_ig_review.sql');
+\endif
+\if :apply43
+  \ir ../migrations/043_ig_recovery.sql
+  INSERT INTO public.schema_migrations(name) VALUES ('043_ig_recovery.sql');
+\endif
+SELECT NOT EXISTS(SELECT 1 FROM public.schema_migrations WHERE name='044_ig_control.sql') AS apply44 \gset
+\if :apply44
+  \ir ../migrations/044_ig_control.sql
+  INSERT INTO public.schema_migrations(name) VALUES ('044_ig_control.sql');
+  INSERT INTO ig_guard.roles VALUES(true,:'runtime'::regrole,:'verifier'::regrole,:'settler'::regrole);
+\endif
+-- Remove earlier column grants too. Refuse any remaining effective privileges.
+REVOKE ALL ON public.ig_brand_binding,public.ig_claim_evidence,public.ig_clearance,
+ public.ig_dispatch,public.ig_studio_observations,public.ig_arm_media FROM PUBLIC, :"runtime", :"verifier", :"settler";
+REVOKE INSERT(workspace_id,run_id,attempt,state), UPDATE(state,resolved_by,resolved_at,receipt,processed_at)
+ ON public.ig_dispatch FROM :"runtime";
+REVOKE UPDATE(lock_pad) ON public.ig_clearance FROM :"runtime";
+GRANT SELECT, UPDATE(lock_pad) ON public.ig_brand_binding,public.ig_claim_evidence TO :"runtime";
+GRANT SELECT ON public.ig_clearance,public.ig_dispatch TO :"runtime";
+GRANT SELECT, INSERT, UPDATE(revoked_at) ON public.ig_claim_evidence TO :"verifier";
+GRANT SELECT, INSERT, UPDATE(brand_snapshot,reviewed_by,reviewed_at,valid_until,revoked_at) ON public.ig_brand_binding TO :"verifier";
+GRANT SELECT, INSERT ON public.ig_clearance TO :"settler";
+GRANT SELECT(workspace_id,run_id,attempt,started_at,state,worker,generation,operator_id) ON public.ig_dispatch TO :"settler";
+GRANT SELECT, INSERT ON public.ig_studio_observations TO :"runtime";
+GRANT SELECT, INSERT, UPDATE(duration) ON public.ig_arm_media TO :"runtime";
+GRANT USAGE ON SCHEMA ig_guard TO :"runtime";
+GRANT EXECUTE ON FUNCTION ig_guard.ready(oid),ig_guard.can_pay(uuid,uuid),
+ ig_guard.begin_call(uuid,uuid,int,uuid,int,jsonb),ig_guard.permit(uuid,uuid,int,uuid,int),
+ ig_guard.answer(uuid,uuid,int,uuid,int,uuid,jsonb,text,text,text,int,int,numeric),
+ ig_guard.consume(uuid,uuid,int,text,jsonb,uuid,int,uuid),ig_guard.settle(uuid,uuid,int,uuid) TO :"runtime";
+SELECT coalesce(ig_guard.ready(:'runtime'::regrole::oid),false)
+ AND EXISTS(SELECT 1 FROM ig_guard.roles WHERE verifier=:'verifier'::regrole AND settler=:'settler'::regrole) AS safe_grants \gset
+\if :safe_grants
+  COMMIT;
+\else
+  DO $$ BEGIN RAISE EXCEPTION 'Instagram schema or effective privileges mismatch'; END $$;
+\endif
